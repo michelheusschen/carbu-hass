@@ -8,7 +8,7 @@ import re
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
-import aiohttp
+from curl_cffi.requests import AsyncSession, RequestsError
 from bs4 import BeautifulSoup
 
 from .const import (
@@ -39,31 +39,37 @@ class CarbuApiParseError(CarbuApiError):
 class CarbuApiClient:
     """Async client for carbu.com scraping.
 
-    This client is fully separated from Home Assistant code.
-    It uses aiohttp for HTTP requests and BeautifulSoup for HTML parsing.
+    Uses curl_cffi with Chrome impersonation to match a real browser's
+    TLS and HTTP fingerprints, while keeping requests asynchronous.
     """
 
-    def __init__(self, session: aiohttp.ClientSession) -> None:
+    def __init__(self) -> None:
         """Initialize the API client."""
-        self._session = session
+        self._session = AsyncSession(
+            impersonate="chrome",
+            headers={"Referer": "https://carbu.com/"},
+        )
 
     async def _rate_limited_get(self, url: str) -> str:
         """Perform a rate-limited GET request and return the response text."""
-        headers = {
-            "User-Agent": USER_AGENT,
-        }
 
         try:
-            async with self._session.get(
-                url, headers=headers, timeout=aiohttp.ClientTimeout(total=30)
-            ) as response:
-                if response.status != 200:  # noqa: PLR2004
-                    msg = f"HTTP {response.status} from {url}"
-                    raise CarbuApiConnectionError(msg)
-                return await response.text()
-        except (TimeoutError, aiohttp.ClientError) as err:
+            response = await self._session.get(url, timeout=30)
+        except (RequestsError, TimeoutError) as err:
             msg = f"Error connecting to {url}"
             raise CarbuApiConnectionError(msg) from err
+        
+        if response.status_code != 200:  # noqa: PLR2004
+            msg = f"HTTP {response.status_code} from {url}"
+            if response.status_code == 403 and "cf-mitigated" in response.headers:
+                msg += " (Cloudflare challenge; Chrome impersonation was rejected)"
+            raise CarbuApiConnectionError(msg)
+
+        return response.text
+
+    async def async_close(self) -> None:
+        """Close the persistent curl_cffi session."""
+        await self._session.close()
 
     async def get_locations(self, postal_code: str, country: str) -> list[Location]:
         """Fetch locations matching a postal code from carbu.com.
