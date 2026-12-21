@@ -1,6 +1,7 @@
 {
   "domain": "carbu_fuel",
   "name": "Carbu Fuel Prices",
+  "categories": ["local_services"],
   "codeowners": ["@michelheusschen"],
   "config_flow": true,
   "dependencies": [],
@@ -9,5 +10,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/michelheusschen/carbu-hass/issues",
   "requirements": ["beautifulsoup4>=4.12"],
-  "version": "1.0.2"
+  "version": "1.1.0"
 }
