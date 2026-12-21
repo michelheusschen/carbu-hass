@@ -1032,7 +1032,7 @@ wheels = [
 
 [[package]]
 name = "carbu-fuel"
-version = "1.0.2"
+version = "1.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp", version = "3.13.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.14.2'" },

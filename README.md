@@ -7,7 +7,8 @@ Home Assistant custom integration that fetches fuel prices from carbu.com for Be
 - Config flow for country, postal code, town, and fuel type selection.
 - Per-station fuel sensors with rich attributes (brand, address, distance, map URL, coordinates, timestamp).
 - Native lowest-price sensor per configured entry.
-- Market trend prediction sensor (for supported fuel families).
+- Market trend prediction sensor for supported fuels in Belgium.
+- Optional long-term price statistics (off by default).
 - Automatic cleanup of stale station entities and devices.
 
 ## Supported Countries
@@ -30,10 +31,12 @@ Home Assistant custom integration that fetches fuel prices from carbu.com for Be
 
 ## Installation
 
-### Option A: HACS (recommended)
+Requires Home Assistant 2026.2.3 or later.
 
-1. In HACS, add `https://github.com/michelheusschen/carbu-hass` as a custom repository.
-2. Category: Integration.
+### Option A: Home Assistant Marketplace or HACS
+
+1. In Marketplace or HACS, add `https://github.com/michelheusschen/carbu-hass` as a custom repository.
+2. Choose **Integration** if prompted.
 3. Install Carbu Fuel Prices.
 4. Restart Home Assistant.
 
@@ -48,7 +51,7 @@ Home Assistant custom integration that fetches fuel prices from carbu.com for Be
 2. Search for **Carbu Fuel Prices**.
 3. Select country and postal code.
 4. Select town (if multiple are found).
-5. Select fuel type.
+5. Select a fuel type and search area (postal code only, 5 km or 10 km from the selected town).
 
 You can add multiple entries (for example, different postal codes and/or fuel types).
 
@@ -58,13 +61,13 @@ Each config entry creates:
 
 - Station price sensors (one entity per station returned by carbu.com).
 - One lowest-price summary sensor for that entry.
-- One prediction sensor when prediction data is available for the selected fuel type.
+- One prediction sensor for supported fuels in Belgium.
 
 ## Development
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
-uv python install 3.12
+uv python install 3.14
 uv sync
 uv run ruff check custom_components tests
 uv run pytest
