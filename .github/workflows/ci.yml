@@ -5,8 +5,13 @@ on:
   pull_request:
 
 jobs:
-  lint-and-test:
+  python-checks:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.13", "3.14"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -14,7 +19,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - name: Setup uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
@@ -22,7 +27,7 @@ jobs:
           enable-cache: true
 
       - name: Sync dependencies
-        run: uv sync --frozen
+        run: uv sync --locked
 
       - name: Lint
         run: uv run --frozen --no-sync ruff check custom_components tests
@@ -31,7 +36,16 @@ jobs:
         run: uv run --frozen --no-sync ruff format --check custom_components tests
 
       - name: Type check
-        run: uv run --frozen --no-sync mypy custom_components/carbu_fuel
+        run: uv run --frozen --no-sync mypy --python-version "$UV_PYTHON" custom_components/carbu_fuel
 
       - name: Test
         run: uv run --frozen --no-sync pytest
+
+  # Keep the required status check stable across Python matrix changes.
+  lint-and-test:
+    needs: python-checks
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all Python checks to pass
+        run: test "${{ needs.python-checks.result }}" = success
