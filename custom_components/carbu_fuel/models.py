@@ -40,7 +40,7 @@ class FuelStation:
     brand: str
     fuel_type_code: str
     fuel_name: str
-    price: float
+    price: float | None
     address: str
     postal_code: str
     city: str

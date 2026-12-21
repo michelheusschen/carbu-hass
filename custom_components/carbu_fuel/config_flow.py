@@ -36,7 +36,8 @@ except ModuleNotFoundError:
 class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Carbu Fuel Prices."""
 
-    VERSION = 1
+    VERSION = 2
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         """Initialize the config flow."""
@@ -149,7 +150,7 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
             except CarbuApiError:
                 errors["base"] = "cannot_connect"
             else:
-                if not stations:
+                if not any(station.price is not None for station in stations):
                     errors[CONF_FUEL_TYPE] = "no_stations_for_fuel"
 
             if not errors:

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-from custom_components.carbu_fuel.const import DOMAIN
+import pytest
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+
+from custom_components.carbu_fuel.api import CarbuApiClient
+from custom_components.carbu_fuel.const import DOMAIN, FuelType
 from custom_components.carbu_fuel.coordinator import CarbuFuelCoordinator
 from custom_components.carbu_fuel.models import FuelPrediction
 from custom_components.carbu_fuel.sensor import (
     CarbuFuelLowestPriceSensor,
     CarbuFuelPredictionSensor,
     CarbuFuelStationSensor,
-    async_setup_entry,
 )
 
 from . import make_entry
@@ -67,7 +71,7 @@ class TestCarbuFuelStationSensor:
     ) -> None:
         """Test unique_id format includes domain, station_id, and fuel type."""
         sensor = CarbuFuelStationSensor(mock_coordinator, "21313")
-        assert sensor.unique_id == "carbu_fuel_21313_GO"
+        assert sensor.unique_id == "carbu_fuel_BE_bf_279_GO_station_21313"
 
     def test_metadata(
         self,
@@ -198,89 +202,212 @@ class TestCarbuFuelLowestPriceSensor:
         assert sensor.extra_state_attributes == {}
 
 
-async def test_async_setup_entry_removes_stale_entities(
-    hass,
-    sample_fuel_stations,
-) -> None:
-    """Test that entities are removed when stations disappear from coordinator data."""
-    coordinator = CarbuFuelCoordinator(hass, make_entry(), MagicMock())
-    coordinator.data = {station.station_id: station for station in sample_fuel_stations}
+@pytest.mark.parametrize("fuel", FuelType)
+async def test_station_lifecycle(hass, enable_custom_integrations, sample_stations_html, fuel):
+    entry = make_entry(fuel=fuel.code)
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
 
-    entry = MagicMock()
-    entry.entry_id = "entry_1"
-    entry.runtime_data = coordinator
-    entry.async_on_unload = MagicMock()
+    def station():
+        return registry.async_get_entity_id(
+            "sensor", DOMAIN, f"carbu_fuel_BE_bf_279_{fuel.code}_station_12345"
+        )
 
-    created_entities: list[
-        CarbuFuelStationSensor | CarbuFuelPredictionSensor | CarbuFuelLowestPriceSensor
-    ] = []
-
-    def _capture_entities(
-        entities: list[
-            CarbuFuelStationSensor | CarbuFuelPredictionSensor | CarbuFuelLowestPriceSensor
-        ],
-    ) -> None:
-        created_entities.extend(entities)
-
-    mock_registry = MagicMock()
-    mock_device_registry = MagicMock()
-    registry_entries = [
-        MagicMock(unique_id=f"{DOMAIN}_21313_GO", entity_id="sensor.texaco_lot_diesel_b7"),
-        MagicMock(unique_id=f"{DOMAIN}_12345_GO", entity_id="sensor.shell_diegem_diesel_b7"),
-        MagicMock(
-            unique_id=f"{DOMAIN}_67890_GO",
-            entity_id="sensor.totalenergies_machelen_diesel_b7",
-        ),
-        MagicMock(unique_id=f"{DOMAIN}_legacy_station", entity_id="sensor.legacy_station"),
-    ]
-    device_entries = [
-        MagicMock(id="device_21313", identifiers={(DOMAIN, "21313")}),
-        MagicMock(id="device_12345", identifiers={(DOMAIN, "12345")}),
-        MagicMock(id="device_67890", identifiers={(DOMAIN, "67890")}),
-        MagicMock(id="device_legacy", identifiers={(DOMAIN, "legacy_station")}),
-        MagicMock(id="device_prediction", identifiers={(DOMAIN, "prediction_1831_GO")}),
-    ]
-
-    def _entries_for_device(_registry, device_id: str):
-        if device_id in {"device_12345", "device_67890", "device_legacy"}:
-            return []
-        return [MagicMock()]
+    async def refresh(page):
+        fetch.return_value = page
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
 
     with (
-        patch("custom_components.carbu_fuel.sensor.er.async_get", return_value=mock_registry),
-        patch(
-            "custom_components.carbu_fuel.sensor.dr.async_get",
-            return_value=mock_device_registry,
-        ),
-        patch(
-            "custom_components.carbu_fuel.sensor.er.async_entries_for_config_entry",
-            return_value=registry_entries,
-        ),
-        patch(
-            "custom_components.carbu_fuel.sensor.dr.async_entries_for_config_entry",
-            return_value=device_entries,
-        ),
-        patch(
-            "custom_components.carbu_fuel.sensor.er.async_entries_for_device",
-            side_effect=_entries_for_device,
-        ),
+        patch("custom_components.carbu_fuel.async_get_clientsession"),
+        patch.object(
+            CarbuApiClient, "_rate_limited_get", return_value=sample_stations_html
+        ) as fetch,
+        patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
     ):
-        await async_setup_entry(hass, entry, _capture_entities)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        original = station()
+        assert original
+        device = registry.async_get(original).device_id
+        registered = dr.async_get(hass).async_get(device)
+        assert (DOMAIN, "12345") in registered.identifiers
+        assert registered.name == "Shell Diegem"
+        assert registered.manufacturer == "Shell"
+        await refresh("<html>Maintenance</html>")
+        assert not entry.runtime_data.last_update_success
+        assert station() == original
+        changed = sample_stations_html.replace("station-content", "new-row", 2)
+        for _ in range(2):
+            await refresh(changed)
+            assert not entry.runtime_data.last_update_success
+            assert station() == original
+        empty = '<div class="stations-grid"></div>'
+        await refresh(empty)
+        assert station() == original
+        assert hass.states.get(original).state == "unavailable"
+        await refresh(sample_stations_html)
+        assert hass.states.get(original).state == "1.649"
+        await refresh(empty)
+        await refresh(empty)
+        assert station() is None
+        assert dr.async_get(hass).async_get(device) is None
+        await refresh(sample_stations_html)
+        assert hass.states.get(station()).state == "1.649"
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get(station()).state == "1.649"
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
-        # Simulate that only one station remains after a coordinator refresh.
-        coordinator.data = {sample_fuel_stations[0].station_id: sample_fuel_stations[0]}
-        coordinator.async_update_listeners()
 
-    assert len(created_entities) == 5
-    assert any(
-        entity.unique_id == "carbu_fuel_BE_bf_279_GO_lowest_price" for entity in created_entities
+@pytest.mark.parametrize("disabled", [False, True])
+async def test_migration_and_overlapping_entries(
+    hass, enable_custom_integrations, sample_stations_html, disabled
+):
+    first = make_entry(fuel="GO_plus")
+    second = make_entry("BE_other", "GO_plus")
+    first.add_to_hass(hass)
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    prediction_device = devices.async_get_or_create(
+        config_entry_id=first.entry_id, identifiers={(DOMAIN, "prediction_1831_GO_plus")}
     )
-    assert any(entity.unique_id == "carbu_fuel_1831_GO_prediction" for entity in created_entities)
-    mock_registry.async_remove.assert_any_call("sensor.shell_diegem_diesel_b7")
-    mock_registry.async_remove.assert_any_call("sensor.totalenergies_machelen_diesel_b7")
-    mock_registry.async_remove.assert_any_call("sensor.legacy_station")
-    mock_device_registry.async_remove_device.assert_any_call("device_12345")
-    mock_device_registry.async_remove_device.assert_any_call("device_67890")
-    mock_device_registry.async_remove_device.assert_any_call("device_legacy")
+    prediction = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "carbu_fuel_1831_GO_plus_prediction",
+        config_entry=first,
+        device_id=prediction_device.id,
+    )
+    station = registry.async_get_or_create(
+        "sensor", DOMAIN, "carbu_fuel_12345_GO_plus", config_entry=first
+    )
+    registry.async_update_entity(station.entity_id, name="My pump")
+    with (
+        patch("custom_components.carbu_fuel.async_get_clientsession"),
+        patch.object(
+            CarbuApiClient, "_rate_limited_get", return_value=sample_stations_html
+        ) as fetch,
+        patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
+    ):
+        for entry in (first, second):
+            if entry is second:
+                second.add_to_hass(hass)
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+            assert entry.version == 2
+            assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 3
+        migrated = registry.async_get(station.entity_id)
+        assert migrated.name == "My pump"
+        assert migrated.unique_id == "carbu_fuel_BE_bf_279_GO_plus_station_12345"
+        assert registry.async_get(prediction.entity_id).device_id == prediction_device.id
+        assert (
+            registry.async_get(prediction.entity_id).unique_id
+            == "carbu_fuel_BE_bf_279_GO_plus_prediction"
+        )
+        other = registry.async_get_entity_id(
+            "sensor", DOMAIN, "carbu_fuel_BE_other_GO_plus_station_12345"
+        )
+        # Newer HA registries scope device records to individual config entries.
+        other_device_id = registry.async_get(other).device_id
+        if disabled:
+            registry.async_update_entity(other, disabled_by=er.RegistryEntryDisabler.USER)
+            await hass.async_block_till_done()
+        for device_id in (migrated.device_id, other_device_id):
+            assert (DOMAIN, "12345") in devices.async_get(device_id).identifiers
+        fetch.return_value = '<div class="stations-grid"></div>'
+        for _ in range(2):
+            await first.runtime_data.async_refresh()
+            await hass.async_block_till_done()
+        assert devices.async_get(other_device_id)
+        assert registry.async_get(other).device_id == other_device_id
+        if disabled:
+            assert registry.async_get(other).disabled
+        else:
+            assert hass.states.get(other).state == "1.649"
+        for entry in (first, second):
+            assert await hass.config_entries.async_unload(entry.entry_id)
 
-    await coordinator.async_shutdown()
+
+async def test_unpriced_station_survives_refresh_and_reload(
+    hass, enable_custom_integrations, sample_stations_html
+):
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    with (
+        patch("custom_components.carbu_fuel.async_get_clientsession"),
+        patch.object(
+            CarbuApiClient, "_rate_limited_get", return_value=sample_stations_html
+        ) as fetch,
+        patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        station = registry.async_get_entity_id(
+            "sensor", DOMAIN, "carbu_fuel_BE_bf_279_GO_station_12345"
+        )
+        lowest = registry.async_get_entity_id(
+            "sensor", DOMAIN, "carbu_fuel_BE_bf_279_GO_lowest_price"
+        )
+        registry.async_update_entity(station, name="My pump")
+        device = registry.async_get(station).device_id
+        for price in ("invalid", "nan", "0", ""):
+            fetch.return_value = sample_stations_html.replace(
+                'data-price="1.649"', f'data-price="{price}"'
+            )
+            await entry.runtime_data.async_refresh()
+            await hass.async_block_till_done()
+            assert entry.runtime_data.last_update_success
+            assert registry.async_get(station).name == "My pump"
+            assert hass.states.get(station).state == "unavailable"
+            assert hass.states.get(lowest).state == "unavailable"
+        fetch.return_value = fetch.return_value.replace("1651 Lot", "1831 Lot")
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get(station).state == "unavailable"
+        assert hass.states.get(lowest).state == "1.609"
+        fetch.return_value = sample_stations_html
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(station).state == "1.649"
+        assert registry.async_get(station).device_id == device
+        assert registry.async_get(station).name == "My pump"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("country", ["FR", "LU"])
+@pytest.mark.parametrize("version", [1, 2])
+async def test_remove_unsupported_prediction_on_upgrade(
+    hass, enable_custom_integrations, sample_stations_html, country, version
+):
+    location = f"{country}_town"
+    entry = make_entry(location, country=country, version=version)
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    key = "1831" if version == 1 else location
+    device = devices.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"prediction_{key}_GO")}
+    )
+    prediction = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"carbu_fuel_{key}_GO_prediction",
+        config_entry=entry,
+        device_id=device.id,
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+    with (
+        patch("custom_components.carbu_fuel.async_get_clientsession"),
+        patch.object(CarbuApiClient, "_rate_limited_get", return_value=sample_stations_html),
+        patch.object(CarbuApiClient, "get_fuel_prediction") as forecast,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        forecast.assert_not_awaited()
+        assert (entry.version, entry.minor_version) == (2, 2)
+        assert registry.async_get(prediction.entity_id) is None
+        assert devices.async_get(device.id) is None
+        assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 2
+        assert await hass.config_entries.async_unload(entry.entry_id)

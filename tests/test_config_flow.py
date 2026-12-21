@@ -244,7 +244,8 @@ async def test_duplicate_entry_aborts(hass) -> None:
     assert result2["reason"] == "already_configured"
 
 
-async def test_no_stations_for_fuel_shows_error(hass) -> None:
+@pytest.mark.parametrize("stations", [[], [MagicMock(price=None)]])
+async def test_no_stations_for_fuel_shows_error(hass, stations) -> None:
     """Test that selecting an unavailable fuel shows a field error."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -259,7 +260,7 @@ async def test_no_stations_for_fuel_shows_error(hass) -> None:
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "fuel_type"
 
-    with _patch_fuel_api([]):
+    with _patch_fuel_api(stations):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {CONF_FUEL_TYPE: "DB10"},

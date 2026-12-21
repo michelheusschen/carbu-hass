@@ -56,6 +56,11 @@ class CarbuFuelCoordinator(DataUpdateCoordinator[dict[str, FuelStation]]):
         self.fuel_type = FuelType.from_code(entry.data[CONF_FUEL_TYPE])
         self.prediction: FuelPrediction | None = None
 
+    @property
+    def supports_prediction(self) -> bool:
+        """Carbu provides a Belgian maximum-price feed for selected fuels."""
+        return self.fuel_type.supports_prediction(self.country)
+
     async def _async_update_data(self) -> dict[str, FuelStation]:
         """Fetch fuel station data from carbu.com."""
         try:
@@ -71,7 +76,7 @@ class CarbuFuelCoordinator(DataUpdateCoordinator[dict[str, FuelStation]]):
             ) from err
 
         self.prediction = None
-        if self.fuel_type.prediction_code is not None:
+        if self.supports_prediction:
             try:
                 self.prediction = await self.api_client.get_fuel_prediction(self.fuel_type)
             except CarbuApiError as err:
