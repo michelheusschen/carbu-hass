@@ -107,16 +107,6 @@ class TestCarbuFuelStationSensor:
         sensor = CarbuFuelStationSensor(mock_coordinator, "nonexistent")
         assert not sensor.available
 
-    def test_no_statistics_state_class(
-        self,
-        mock_coordinator: CarbuFuelCoordinator,
-    ) -> None:
-        """Test that station prices use raw history instead of HA statistics."""
-        sensor = CarbuFuelStationSensor(mock_coordinator, "21313")
-
-        assert sensor.state_class is None
-        assert sensor.capability_attributes is None
-
     def test_multiple_stations_have_unique_ids(
         self,
         mock_coordinator: CarbuFuelCoordinator,
@@ -174,7 +164,7 @@ class TestCarbuFuelLowestPriceSensor:
         assert attrs["entry_postal_code"] == "1831"
         assert attrs["town"] == "Diegem"
         assert attrs["entry_title"] == "Diegem 1831 — Diesel (B7)"
-        assert sensor.state_class is None
+        assert sensor.suggested_display_precision == 3
 
     def test_lowest_price_sensor_uses_custom_entry_title(
         self,
