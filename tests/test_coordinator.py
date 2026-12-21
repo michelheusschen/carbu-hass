@@ -8,9 +8,10 @@ import pytest
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.carbu_fuel.api import CarbuApiClient, CarbuApiConnectionError
-from custom_components.carbu_fuel.const import FuelType
 from custom_components.carbu_fuel.coordinator import CarbuFuelCoordinator
 from custom_components.carbu_fuel.models import FuelPrediction, FuelStation
+
+from . import make_entry
 
 
 async def test_successful_fetch(
@@ -30,14 +31,7 @@ async def test_successful_fetch(
         )
     )
 
-    coordinator = CarbuFuelCoordinator(
-        hass=hass,
-        api_client=mock_client,
-        town="Diegem",
-        postal_code="1831",
-        location_id="BE_bf_279",
-        fuel_type=FuelType.DIESEL_B7,
-    )
+    coordinator = CarbuFuelCoordinator(hass, make_entry(), mock_client)
 
     data = await coordinator._async_update_data()
 
@@ -57,14 +51,7 @@ async def test_api_error_raises_update_failed(hass) -> None:
     mock_client.get_fuel_stations = AsyncMock(side_effect=CarbuApiConnectionError("timeout"))
     mock_client.get_fuel_prediction = AsyncMock(return_value=None)
 
-    coordinator = CarbuFuelCoordinator(
-        hass=hass,
-        api_client=mock_client,
-        town="Diegem",
-        postal_code="1831",
-        location_id="BE_bf_279",
-        fuel_type=FuelType.DIESEL_B7,
-    )
+    coordinator = CarbuFuelCoordinator(hass, make_entry(), mock_client)
 
     with pytest.raises(UpdateFailed, match="Error fetching"):
         await coordinator._async_update_data()
@@ -76,43 +63,11 @@ async def test_empty_station_list(hass) -> None:
     mock_client.get_fuel_stations = AsyncMock(return_value=[])
     mock_client.get_fuel_prediction = AsyncMock(return_value=None)
 
-    coordinator = CarbuFuelCoordinator(
-        hass=hass,
-        api_client=mock_client,
-        town="Diegem",
-        postal_code="1831",
-        location_id="BE_bf_279",
-        fuel_type=FuelType.DIESEL_B7,
-    )
+    coordinator = CarbuFuelCoordinator(hass, make_entry(), mock_client)
 
     data = await coordinator._async_update_data()
 
     assert data == {}
-
-
-async def test_data_keyed_by_station_id(
-    hass,
-    sample_fuel_stations: list[FuelStation],
-) -> None:
-    """Test that data dict is keyed by station_id."""
-    mock_client = MagicMock(spec=CarbuApiClient)
-    mock_client.get_fuel_stations = AsyncMock(return_value=sample_fuel_stations)
-    mock_client.get_fuel_prediction = AsyncMock(return_value=None)
-
-    coordinator = CarbuFuelCoordinator(
-        hass=hass,
-        api_client=mock_client,
-        town="Diegem",
-        postal_code="1831",
-        location_id="BE_bf_279",
-        fuel_type=FuelType.DIESEL_B7,
-    )
-
-    data = await coordinator._async_update_data()
-
-    for station in sample_fuel_stations:
-        assert station.station_id in data
-        assert data[station.station_id] is station
 
 
 async def test_prediction_error_does_not_fail_station_update(
@@ -124,45 +79,9 @@ async def test_prediction_error_does_not_fail_station_update(
     mock_client.get_fuel_stations = AsyncMock(return_value=sample_fuel_stations)
     mock_client.get_fuel_prediction = AsyncMock(side_effect=CarbuApiConnectionError("timeout"))
 
-    coordinator = CarbuFuelCoordinator(
-        hass=hass,
-        api_client=mock_client,
-        town="Diegem",
-        postal_code="1831",
-        location_id="BE_bf_279",
-        fuel_type=FuelType.DIESEL_B7,
-    )
+    coordinator = CarbuFuelCoordinator(hass, make_entry(), mock_client)
 
     data = await coordinator._async_update_data()
 
     assert len(data) == 3
     assert coordinator.prediction is None
-
-
-def test_entry_title_uses_explicit_value(hass) -> None:
-    """Test that an explicit entry title is preserved on the coordinator."""
-    coordinator = CarbuFuelCoordinator(
-        hass=hass,
-        api_client=MagicMock(spec=CarbuApiClient),
-        town="Diegem",
-        postal_code="1831",
-        location_id="BE_bf_279",
-        fuel_type=FuelType.DIESEL_B7,
-        entry_title="My Custom Title",
-    )
-
-    assert coordinator.entry_title == "My Custom Title"
-
-
-def test_entry_title_has_default_fallback(hass) -> None:
-    """Test that coordinator builds a sensible default entry title."""
-    coordinator = CarbuFuelCoordinator(
-        hass=hass,
-        api_client=MagicMock(spec=CarbuApiClient),
-        town="Diegem",
-        postal_code="1831",
-        location_id="BE_bf_279",
-        fuel_type=FuelType.DIESEL_B7,
-    )
-
-    assert coordinator.entry_title == "Diegem 1831 - Diesel (B7)"

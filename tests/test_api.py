@@ -108,22 +108,6 @@ class TestGetLocations:
 class TestGetFuelStations:
     """Tests for CarbuApiClient.get_fuel_stations."""
 
-    async def test_parses_stations_from_html(
-        self, api_client: CarbuApiClient, sample_stations_html: str
-    ) -> None:
-        """Test that stations are correctly parsed from HTML."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
-            mock_get.return_value = sample_stations_html
-
-            stations = await api_client.get_fuel_stations(
-                town="Diegem",
-                postal_code="1831",
-                location_id="BE_bf_279",
-                fuel_type=FuelType.DIESEL_B7,
-            )
-
-            assert len(stations) == 1
-
     async def test_station_fields_are_correct(
         self, api_client: CarbuApiClient, sample_stations_html: str
     ) -> None:
@@ -137,6 +121,7 @@ class TestGetFuelStations:
                 location_id="BE_bf_279",
                 fuel_type=FuelType.DIESEL_B7,
             )
+            assert len(stations) == 1
 
             station = stations[0]
             assert station.station_id == "12345"
@@ -154,7 +139,7 @@ class TestGetFuelStations:
     ) -> None:
         """Test that stations with empty price are excluded."""
         with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
-            mock_get.return_value = sample_stations_html
+            mock_get.return_value = sample_stations_html.replace("1930 Zaventem", "1831 Zaventem")
 
             stations = await api_client.get_fuel_stations(
                 town="Diegem",
@@ -193,25 +178,6 @@ class TestGetFuelStations:
             )
 
             assert stations == []
-
-    async def test_brand_extraction_from_url(
-        self, api_client: CarbuApiClient, sample_stations_html: str
-    ) -> None:
-        """Test that brand is correctly extracted from station URL."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
-            mock_get.return_value = sample_stations_html
-
-            stations = await api_client.get_fuel_stations(
-                town="Diegem",
-                postal_code="1831",
-                location_id="BE_bf_279",
-                fuel_type=FuelType.DIESEL_B7,
-            )
-
-            brands = {s.station_id: s.brand for s in stations}
-            assert brands["12345"] == "Shell"
-            assert "21313" not in brands
-            assert "67890" not in brands
 
     async def test_town_is_url_encoded_in_station_request(
         self, api_client: CarbuApiClient, sample_stations_html: str

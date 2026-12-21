@@ -5,17 +5,28 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import CarbuApiClient, CarbuApiError
-from .const import DEFAULT_SCAN_INTERVAL, DOMAIN, FuelType
+from .const import (
+    CONF_COUNTRY,
+    CONF_FUEL_TYPE,
+    CONF_LOCATION_ID,
+    CONF_POSTAL_CODE,
+    CONF_TOWN,
+    DEFAULT_SCAN_INTERVAL,
+    FuelType,
+)
 from .models import FuelPrediction, FuelStation
 
 if TYPE_CHECKING:
-    from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
+
+
+type CarbuFuelConfigEntry = ConfigEntry[CarbuFuelCoordinator]
 
 
 class CarbuFuelCoordinator(DataUpdateCoordinator[dict[str, FuelStation]]):
@@ -24,33 +35,26 @@ class CarbuFuelCoordinator(DataUpdateCoordinator[dict[str, FuelStation]]):
     Data is stored as a dict mapping station_id -> FuelStation.
     """
 
-    config_entry: ConfigEntry
+    config_entry: CarbuFuelConfigEntry
 
     def __init__(
-        self,
-        hass: HomeAssistant,
-        api_client: CarbuApiClient,
-        town: str,
-        postal_code: str,
-        location_id: str,
-        fuel_type: FuelType,
-        entry_title: str | None = None,
+        self, hass: HomeAssistant, entry: CarbuFuelConfigEntry, api_client: CarbuApiClient
     ) -> None:
-        """Initialize the coordinator."""
-        self.api_client = api_client
-        self.town = town
-        self.postal_code = postal_code
-        self.location_id = location_id
-        self.fuel_type = fuel_type
-        self.entry_title = entry_title or f"{town} {postal_code} - {fuel_type.label}"
-        self.prediction: FuelPrediction | None = None
-
+        """Initialize the coordinator for one configured location and fuel."""
         super().__init__(
             hass,
             _LOGGER,
-            name=f"{DOMAIN}_{postal_code}_{fuel_type.code}",
+            config_entry=entry,
+            name=entry.title,
             update_interval=DEFAULT_SCAN_INTERVAL,
         )
+        self.api_client = api_client
+        self.country = entry.data[CONF_COUNTRY]
+        self.town = entry.data[CONF_TOWN]
+        self.postal_code = entry.data[CONF_POSTAL_CODE]
+        self.location_id = entry.data[CONF_LOCATION_ID]
+        self.fuel_type = FuelType.from_code(entry.data[CONF_FUEL_TYPE])
+        self.prediction: FuelPrediction | None = None
 
     async def _async_update_data(self) -> dict[str, FuelStation]:
         """Fetch fuel station data from carbu.com."""

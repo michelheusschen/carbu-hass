@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.sensor import SensorEntity
+from homeassistant.const import PERCENTAGE
+from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
@@ -16,11 +18,33 @@ from .coordinator import CarbuFuelCoordinator
 from .models import FuelStation
 
 if TYPE_CHECKING:
-    from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+    from .coordinator import CarbuFuelConfigEntry
+
+
 _LOGGER = logging.getLogger(__name__)
+PARALLEL_UPDATES = 0
+
+
+def _station_attributes(station: FuelStation) -> dict[str, Any]:
+    """Return station details shared by price and lowest-price sensors."""
+    return {
+        "station_name": station.name,
+        "brand": station.brand,
+        "fuel_name": station.fuel_name,
+        "address": station.address,
+        "postal_code": station.postal_code,
+        "city": station.city,
+        "distance_km": station.distance_km,
+        "date": station.date,
+        "url": station.url,
+        "latitude": station.latitude,
+        "longitude": station.longitude,
+        "station_id": station.station_id,
+        "country": station.country,
+    }
 
 
 def _prediction_unique_id(coordinator: CarbuFuelCoordinator) -> str:
@@ -44,11 +68,11 @@ def _device_station_id(device_entry: dr.DeviceEntry) -> str | None:
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: CarbuFuelConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up sensor entities from a config entry."""
-    coordinator: CarbuFuelCoordinator = entry.runtime_data
+    coordinator = entry.runtime_data
 
     async_add_entities([CarbuFuelLowestPriceSensor(coordinator)])
 
@@ -58,6 +82,7 @@ async def async_setup_entry(
     # Track which station IDs we've already created entities for
     known_station_ids: set[str] = set()
 
+    @callback
     def _add_new_entities() -> None:
         """Add entities for any new stations found by the coordinator."""
         if coordinator.data is None:
@@ -102,11 +127,11 @@ async def async_setup_entry(
         device_registry = dr.async_get(hass)
         removed_device_count = 0
         for device_entry in dr.async_entries_for_config_entry(device_registry, entry.entry_id):
-            station_id = _device_station_id(device_entry)
-            if station_id is None or station_id.startswith("prediction_"):
+            device_station = _device_station_id(device_entry)
+            if device_station is None or device_station.startswith("prediction_"):
                 continue
 
-            if station_id in current_station_ids:
+            if device_station in current_station_ids:
                 continue
 
             if er.async_entries_for_device(entity_registry, device_entry.id):
@@ -151,6 +176,8 @@ class CarbuFuelStationSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorEnti
     """
 
     _attr_icon = "mdi:gas-station"
+    _attr_native_unit_of_measurement = "€/L"
+    _attr_suggested_display_precision = 3
     _attr_has_entity_name = True
 
     def __init__(
@@ -162,14 +189,8 @@ class CarbuFuelStationSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorEnti
         super().__init__(coordinator)
         self._station_id = station_id
 
-        # Set unit based on country
-        self._attr_native_unit_of_measurement = "€/L"
-        self._attr_suggested_display_precision = 3
-
-        # Set unique_id
         self._attr_unique_id = f"{DOMAIN}_{station_id}_{coordinator.fuel_type.code}"
 
-        # Set entity name to the fuel type
         self._attr_name = coordinator.fuel_type.label
 
     @property
@@ -182,7 +203,7 @@ class CarbuFuelStationSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorEnti
     @property
     def available(self) -> bool:
         """Return True if station data is available."""
-        return super().available and self._station is not None
+        return super().available and self.native_value is not None
 
     @property
     def native_value(self) -> float | None:
@@ -197,21 +218,7 @@ class CarbuFuelStationSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorEnti
         if station is None:
             return {}
 
-        return {
-            "station_name": station.name,
-            "brand": station.brand,
-            "fuel_name": station.fuel_name,
-            "address": station.address,
-            "postal_code": station.postal_code,
-            "city": station.city,
-            "distance_km": station.distance_km,
-            "date": station.date,
-            "url": station.url,
-            "latitude": station.latitude,
-            "longitude": station.longitude,
-            "station_id": station.station_id,
-            "country": station.country,
-        }
+        return _station_attributes(station)
 
     @property
     def entity_picture(self) -> str | None:
@@ -220,19 +227,15 @@ class CarbuFuelStationSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorEnti
         return station.logo_url if station else None
 
     @property
-    def device_info(self) -> DeviceInfo:
-        """Return device info to group entities by station.
-
-        All fuel types for the same physical station are grouped
-        under one device.
-        """
+    def device_info(self) -> dr.DeviceInfo:
+        """Identify the physical station independently of fuel type."""
         station = self._station
         if station is None:
-            return DeviceInfo(
+            return dr.DeviceInfo(
                 identifiers={(DOMAIN, self._station_id)},
             )
 
-        return DeviceInfo(
+        return dr.DeviceInfo(
             identifiers={(DOMAIN, self._station_id)},
             name=station.name,
             manufacturer=station.brand,
@@ -257,14 +260,17 @@ class CarbuFuelLowestPriceSensor(CoordinatorEntity[CarbuFuelCoordinator], Sensor
     @property
     def _lowest_station(self) -> FuelStation | None:
         """Return the station with the lowest current price."""
-        if not self.coordinator.data:
-            return None
-        return min(self.coordinator.data.values(), key=lambda station: station.price)
+        priced = (
+            station for station in self.coordinator.data.values() if station.price is not None
+        )
+        return min(priced, key=attrgetter("price"), default=None)
 
     @property
     def available(self) -> bool:
         """Return True if at least one station is available."""
-        return super().available and self._lowest_station is not None
+        return super().available and any(
+            station.price is not None for station in self.coordinator.data.values()
+        )
 
     @property
     def native_value(self) -> float | None:
@@ -280,23 +286,11 @@ class CarbuFuelLowestPriceSensor(CoordinatorEntity[CarbuFuelCoordinator], Sensor
             return {}
 
         return {
-            "station_name": station.name,
-            "station_id": station.station_id,
-            "brand": station.brand,
-            "fuel_name": station.fuel_name,
-            "address": station.address,
-            "postal_code": station.postal_code,
-            "city": station.city,
-            "distance_km": station.distance_km,
-            "date": station.date,
-            "url": station.url,
-            "latitude": station.latitude,
-            "longitude": station.longitude,
-            "country": station.country,
+            **_station_attributes(station),
             "location_id": self.coordinator.location_id,
             "town": self.coordinator.town,
             "entry_postal_code": self.coordinator.postal_code,
-            "entry_title": self.coordinator.entry_title,
+            "entry_title": self.coordinator.config_entry.title,
         }
 
 
@@ -305,7 +299,7 @@ class CarbuFuelPredictionSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorE
 
     _attr_icon = "mdi:chart-line"
     _attr_has_entity_name = True
-    _attr_native_unit_of_measurement = "%"
+    _attr_native_unit_of_measurement = PERCENTAGE
     _attr_suggested_display_precision = 3
 
     def __init__(self, coordinator: CarbuFuelCoordinator) -> None:
@@ -341,9 +335,9 @@ class CarbuFuelPredictionSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorE
         }
 
     @property
-    def device_info(self) -> DeviceInfo:
+    def device_info(self) -> dr.DeviceInfo:
         """Return device info for the prediction sensor."""
-        return DeviceInfo(
+        return dr.DeviceInfo(
             identifiers={
                 (
                     DOMAIN,

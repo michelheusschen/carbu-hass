@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
-import voluptuous as vol
-from homeassistant.config_entries import ConfigFlow
-from homeassistant.data_entry_flow import FlowResult
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     SelectOptionDict,
@@ -29,7 +26,11 @@ from .const import (
 )
 from .models import Location
 
-_LOGGER = logging.getLogger(__name__)
+try:
+    import probatio as vol  # type: ignore[import-not-found]
+except ModuleNotFoundError:
+    # Older Home Assistant versions use Voluptuous for config flow forms.
+    import voluptuous as vol  # type: ignore[no-redef]
 
 
 class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -42,14 +43,13 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
         self._data: dict[str, Any] = {}
         self._locations: list[Location] = []
 
-    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle the first step: country and postal code."""
         errors: dict[str, str] = {}
 
         if user_input is not None:
             self._data.update(user_input)
 
-            # Fetch matching locations from carbu.com
             session = async_get_clientsession(self.hass)
             client = CarbuApiClient(session)
 
@@ -64,7 +64,6 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
                 if not self._locations:
                     errors[CONF_POSTAL_CODE] = "no_locations_found"
                 elif len(self._locations) == 1:
-                    # Only one town match — skip town selection
                     loc = self._locations[0]
                     self._data[CONF_TOWN] = loc.name
                     self._data[CONF_LOCATION_ID] = loc.location_id
@@ -72,13 +71,11 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
                 else:
                     return await self.async_step_town()
 
-        country_options = [SelectOptionDict(value=c, label=c) for c in SUPPORTED_COUNTRIES]
-
         schema = vol.Schema(
             {
                 vol.Required(CONF_COUNTRY, default="BE"): SelectSelector(
                     SelectSelectorConfig(
-                        options=country_options,
+                        options=SUPPORTED_COUNTRIES,
                         mode=SelectSelectorMode.DROPDOWN,
                     )
                 ),
@@ -92,7 +89,7 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def async_step_town(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+    async def async_step_town(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle the town selection step."""
         if user_input is not None:
             selected_location_id = user_input[CONF_TOWN]
@@ -129,7 +126,9 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=schema,
         )
 
-    async def async_step_fuel_type(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+    async def async_step_fuel_type(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         """Handle the fuel type selection step."""
         errors: dict[str, str] = {}
 
@@ -156,15 +155,12 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 self._data[CONF_FUEL_TYPE] = selected_fuel_code
 
-                # Set unique ID to prevent duplicate entries
                 unique_id = f"{self._data[CONF_LOCATION_ID]}_{self._data[CONF_FUEL_TYPE]}"
                 await self.async_set_unique_id(unique_id)
                 self._abort_if_unique_id_configured()
 
                 title = (
-                    f"{self._data[CONF_TOWN]} "
-                    f"{self._data[CONF_POSTAL_CODE]} — "
-                    f"{FuelType.from_code(self._data[CONF_FUEL_TYPE]).label}"
+                    f"{self._data[CONF_TOWN]} {self._data[CONF_POSTAL_CODE]} — {fuel_type.label}"
                 )
                 return self.async_create_entry(title=title, data=self._data)
 
