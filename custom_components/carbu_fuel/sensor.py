@@ -12,7 +12,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_STATISTICS, DOMAIN
+from .const import DOMAIN
 from .coordinator import CarbuFuelCoordinator
 from .models import FuelStation
 
@@ -40,7 +40,7 @@ def _station_attributes(station: FuelStation) -> dict[str, Any]:
         "address": station.address,
         "postal_code": station.postal_code,
         "city": station.city,
-        "distance_km": station.distance_km,
+        "distance_km": round(station.distance_km, 2),
         "date": station.date,
         "url": station.url,
         "latitude": station.latitude,
@@ -71,13 +71,14 @@ async def async_setup_entry(
 
     @callback
     def _sync_stations() -> None:
-        """Remove a station only after two valid listings omit it."""
+        """Give missing stations a second refresh unless the user excluded them."""
         if not coordinator.last_update_success:
             return
 
         expected = {f"{prefix}{station_id}": station_id for station_id in coordinator.data}
         # Load previously registered stations even during a price outage.
         new = {uid for uid, key in expected.items() if coordinator.data[key].price is not None}
+        missing.update(f"{prefix}{key}" for key in coordinator.excluded_station_ids)
         absent = set()
         for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
             if entity.platform != DOMAIN or not entity.unique_id.startswith(prefix):
@@ -125,7 +126,7 @@ class CarbuFuelStationSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorEnti
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
-        if coordinator.config_entry.options.get(CONF_STATISTICS, False):
+        if coordinator.statistics_enabled:
             self._attr_state_class = SensorStateClass.MEASUREMENT
         self._station_id = station_id
 
@@ -194,7 +195,7 @@ class CarbuFuelLowestPriceSensor(CoordinatorEntity[CarbuFuelCoordinator], Sensor
     def __init__(self, coordinator: CarbuFuelCoordinator) -> None:
         """Initialize the lowest-price sensor."""
         super().__init__(coordinator)
-        if coordinator.config_entry.options.get(CONF_STATISTICS, False):
+        if coordinator.statistics_enabled:
             self._attr_state_class = SensorStateClass.MEASUREMENT
         self._attr_unique_id = (
             f"{DOMAIN}_{coordinator.location_id}_{coordinator.fuel_type.code}_lowest_price"

@@ -8,7 +8,7 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlowWithReload,
+    OptionsFlow,
 )
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -26,9 +26,11 @@ from .const import (
     CONF_FUEL_TYPE,
     CONF_LOCATION_ID,
     CONF_POSTAL_CODE,
+    CONF_RADIUS,
     CONF_STATISTICS,
     CONF_TOWN,
     DOMAIN,
+    POSTAL_ONLY,
     SUPPORTED_COUNTRIES,
     FuelType,
 )
@@ -39,6 +41,17 @@ try:
 except ModuleNotFoundError:
     # Older Home Assistant versions use Voluptuous for config flow forms.
     import voluptuous as vol  # type: ignore[no-redef]
+
+
+def _radius_selector() -> SelectSelector:
+    """Offer the same area choices during setup and later changes."""
+    return SelectSelector(
+        SelectSelectorConfig(
+            options=[POSTAL_ONLY, "5", "10"],
+            translation_key=CONF_RADIUS,
+            mode=SelectSelectorMode.DROPDOWN,
+        )
+    )
 
 
 class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -102,7 +115,7 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=schema,
+            data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
         )
 
@@ -140,7 +153,7 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="town",
-            data_schema=schema,
+            data_schema=self.add_suggested_values_to_schema(schema, user_input),
         )
 
     async def async_step_fuel_type(
@@ -150,6 +163,7 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
+            radius = user_input.get(CONF_RADIUS, POSTAL_ONLY)
             selected_fuel_code = user_input[CONF_FUEL_TYPE]
             fuel_type = FuelType.from_code(selected_fuel_code)
 
@@ -163,6 +177,7 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
                     postal_code=self._data[CONF_POSTAL_CODE],
                     location_id=self._data[CONF_LOCATION_ID],
                     fuel_type=fuel_type,
+                    radius_km=int(radius),
                 )
             except CarbuNoStationsError:
                 errors[CONF_FUEL_TYPE] = "no_stations_for_fuel"
@@ -184,12 +199,15 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
                 title = (
                     f"{self._data[CONF_TOWN]} {self._data[CONF_POSTAL_CODE]} — {fuel_type.label}"
                 )
-                return self.async_create_entry(title=title, data=self._data)
+                return self.async_create_entry(
+                    title=title, data=self._data, options={CONF_RADIUS: radius}
+                )
 
         fuel_options = [SelectOptionDict(value=ft.code, label=ft.label) for ft in FuelType]
 
         schema = vol.Schema(
             {
+                vol.Required(CONF_RADIUS, default=POSTAL_ONLY): _radius_selector(),
                 vol.Required(CONF_FUEL_TYPE): SelectSelector(
                     SelectSelectorConfig(
                         options=fuel_options,
@@ -201,16 +219,16 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="fuel_type",
-            data_schema=schema,
+            data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
         )
 
 
-class CarbuOptionsFlow(OptionsFlowWithReload):
+class CarbuOptionsFlow(OptionsFlow):
     """Manage price sensor settings."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Configure price history for this entry."""
+        """Configure the search area and price history."""
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
 
@@ -219,6 +237,9 @@ class CarbuOptionsFlow(OptionsFlowWithReload):
             step_id="init",
             data_schema=vol.Schema(
                 {
+                    vol.Required(
+                        CONF_RADIUS, default=options.get(CONF_RADIUS, POSTAL_ONLY)
+                    ): _radius_selector(),
                     vol.Required(
                         CONF_STATISTICS, default=options.get(CONF_STATISTICS, False)
                     ): BooleanSelector(),

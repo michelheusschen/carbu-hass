@@ -17,10 +17,11 @@
         }
       },
       "fuel_type": {
-        "title": "Fuel type",
-        "description": "Select the fuel type to track prices for.",
+        "title": "Fuel and search area",
+        "description": "Distances are measured from the selected town. Nearby results can include other postal codes.",
         "data": {
-          "fuel_type": "Fuel type"
+          "fuel_type": "Fuel type",
+          "radius_km": "Search area"
         }
       }
     },
@@ -28,7 +29,7 @@
       "unexpected_response": "Carbu returned an unexpected page. Please try again later.",
       "cannot_connect": "Failed to connect to carbu.com. Please try again later.",
       "no_locations_found": "No locations found for this postal code and country.",
-      "no_stations_for_fuel": "No stations with price data found for this fuel type in the selected location.",
+      "no_stations_for_fuel": "No prices found for this fuel in the selected area. Try a different fuel or search area.",
       "already_configured": "This location and fuel type combination is already configured."
     },
     "abort": {
@@ -39,12 +40,23 @@
     "step": {
       "init": {
         "title": "Price settings",
+        "description": "Distances are measured from the selected town. Nearby results can include other postal codes.",
         "data": {
+          "radius_km": "Search area",
           "long_term_statistics": "Long-term price statistics"
         },
         "data_description": {
           "long_term_statistics": "Store hourly price statistics beyond normal history retention."
         }
+      }
+    }
+  },
+  "selector": {
+    "radius_km": {
+      "options": {
+        "0": "Postal code only",
+        "5": "Within 5 km",
+        "10": "Within 10 km"
       }
     }
   }

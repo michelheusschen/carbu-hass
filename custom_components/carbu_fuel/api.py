@@ -113,6 +113,7 @@ class CarbuApiClient:
         location_id: str,
         fuel_type: FuelType,
         country: str = "BE",
+        radius_km: int = 0,
     ) -> list[FuelStation]:
         """Fetch fuel stations with prices for a location and fuel type.
 
@@ -123,6 +124,7 @@ class CarbuApiClient:
             postal_code: Postal code.
             location_id: Carbu.com location ID (e.g. "BE_bf_279").
             fuel_type: The fuel type to query.
+            radius_km: Maximum distance from the town, or zero for postal code only.
             country: Fallback country for station links without a market.
 
         Returns:
@@ -144,7 +146,7 @@ class CarbuApiClient:
         text = await self._get_text(url)
 
         return await asyncio.to_thread(
-            self._parse_stations_html, text, fuel_type, postal_code, country
+            self._parse_stations_html, text, fuel_type, postal_code, country, radius_km
         )
 
     async def get_fuel_prediction(self, fuel_type: FuelType) -> FuelPrediction | None:
@@ -166,7 +168,7 @@ class CarbuApiClient:
             raise CarbuApiParseError(str(err)) from err
 
     def _parse_stations_html(
-        self, html: str, fuel_type: FuelType, postal_code: str, country: str
+        self, html: str, fuel_type: FuelType, postal_code: str, country: str, radius_km: int
     ) -> list[FuelStation]:
         """Parse the carbu.com station listing HTML into FuelStation objects."""
         soup = BeautifulSoup(html, "html.parser")
@@ -193,7 +195,9 @@ class CarbuApiClient:
             if not rows and (grid.find() is not None or grid.get_text(strip=True)):
                 raise CarbuApiParseError("Unrecognized station listing")
             for content in rows:
-                station = self._parse_single_station(content, fuel_type, postal_code, country)
+                station = self._parse_single_station(
+                    content, fuel_type, postal_code, country, radius_km
+                )
                 if station is not None:
                     stations.append(station)
 
@@ -207,6 +211,7 @@ class CarbuApiClient:
         fuel_type: FuelType,
         postal_code: str,
         country: str,
+        radius_km: int,
     ) -> FuelStation | None:
         """Parse a single station-content div into a FuelStation."""
         station_elem = content.select_one("div[id^=item_]")
@@ -229,7 +234,13 @@ class CarbuApiClient:
         url = attr("link")
         logo_file = attr("logo")
         logo_url = f"{CARBU_LOGO_CDN}/{logo_file}" if logo_file else ""
-        distance = _safe_float(attr("distance"))
+        distance = _safe_float(attr("distance"), default=math.nan)
+        if not math.isfinite(distance) or distance < 0:
+            if radius_km:
+                raise CarbuApiParseError("Invalid station distance for radius search")
+            distance = 0.0
+        if radius_km and distance > radius_km:
+            return None
 
         brand = _extract_brand_from_url(url)
 
@@ -238,14 +249,14 @@ class CarbuApiClient:
         address = ", ".join(part.strip() for part in address_parts if part.strip())
 
         # Extract postal code from address (second part: "1651 Lot")
-        station_postal = postal_code
+        station_postal = "" if radius_km else postal_code
         if len(address_parts) > 1:
             second_part = address_parts[1].strip()
             postal_match = re.match(r"(\d+)", second_part)
             if postal_match:
                 station_postal = postal_match.group(1)
 
-        if station_postal != postal_code:
+        if not radius_km and station_postal != postal_code:
             return None
 
         locality = content.select_one("a.discreteLink span[itemprop=locality]")
@@ -275,7 +286,7 @@ class CarbuApiClient:
             city=city,
             latitude=lat,
             longitude=lng,
-            distance_km=round(distance, 2),
+            distance_km=distance,
             url=url,
             logo_url=logo_url,
             date=date,

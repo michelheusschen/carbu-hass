@@ -9,6 +9,11 @@ import pytest
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
 
+from custom_components.carbu_fuel.api import (
+    CarbuApiConnectionError,
+    CarbuApiParseError,
+    CarbuNoStationsError,
+)
 from custom_components.carbu_fuel.const import (
     CONF_COUNTRY,
     CONF_FUEL_TYPE,
@@ -74,7 +79,8 @@ def _patch_fuel_api(stations: list[object] | None = None):
     )
 
 
-async def test_full_flow_single_town(hass) -> None:
+@pytest.mark.parametrize("radius", [None, "5", "10"])
+async def test_full_flow_single_town(hass, radius) -> None:
     """Test complete config flow when postal code matches a single town."""
     # Start the flow
     result = await hass.config_entries.flow.async_init(
@@ -94,12 +100,14 @@ async def test_full_flow_single_town(hass) -> None:
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "fuel_type"
 
-    # Submit fuel type
-    with _patch_fuel_api():
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"],
-            {CONF_FUEL_TYPE: "GO"},
-        )
+    selection = {CONF_FUEL_TYPE: "GO"}
+    if radius is not None:
+        selection["radius_km"] = radius
+    with _patch_fuel_api() as client:
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], selection)
+    request = client.return_value.get_fuel_stations.await_args
+    assert request.kwargs["radius_km"] == int(radius or 0)
+    assert result["options"] == {"radius_km": radius or "0"}
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Diegem 1831 — Diesel (B7)"
@@ -165,9 +173,12 @@ async def test_full_flow_multiple_towns(hass) -> None:
     assert result["data"][CONF_FUEL_TYPE] == "E10"
 
 
+def suggested_values(result):
+    return {str(key): key.description["suggested_value"] for key in result["data_schema"].schema}
+
+
 async def test_connection_error_shows_error(hass) -> None:
     """Test that connection errors show an error message."""
-    from custom_components.carbu_fuel.api import CarbuApiConnectionError
 
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -181,11 +192,36 @@ async def test_connection_error_shows_error(hass) -> None:
     ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
-            {CONF_COUNTRY: "BE", CONF_POSTAL_CODE: "1831"},
+            {CONF_COUNTRY: "FR", CONF_POSTAL_CODE: "01230"},
         )
 
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "cannot_connect"}
+    assert suggested_values(result) == {CONF_COUNTRY: "FR", CONF_POSTAL_CODE: "01230"}
+
+
+@pytest.mark.parametrize(
+    ("exc", "errors"),
+    [
+        (CarbuApiConnectionError, {"base": "cannot_connect"}),
+        (CarbuApiParseError, {"base": "unexpected_response"}),
+        (CarbuNoStationsError, {CONF_FUEL_TYPE: "no_stations_for_fuel"}),
+    ],
+)
+async def test_retry_keeps_fuel_and_radius(hass, exc, errors):
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    with _patch_locations_api([MOCK_LOCATION]):
+        await hass.config_entries.flow.async_configure(
+            flow["flow_id"], {CONF_COUNTRY: "BE", CONF_POSTAL_CODE: "1831"}
+        )
+    selection = {CONF_FUEL_TYPE: "E10_98", "radius_km": "10"}
+    with _patch_fuel_api() as client:
+        client.return_value.get_fuel_stations.side_effect = exc("failed")
+        result = await hass.config_entries.flow.async_configure(flow["flow_id"], selection)
+    assert result["errors"] == errors
+    assert suggested_values(result) == selection
 
 
 async def test_no_locations_found_shows_error(hass) -> None:
