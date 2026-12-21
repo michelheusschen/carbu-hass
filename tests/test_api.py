@@ -134,10 +134,10 @@ class TestGetFuelStations:
             assert station.city == "Diegem"
             assert station.date == "16/04/26"
 
-    async def test_skips_stations_without_price(
+    async def test_preserves_stations_without_price(
         self, api_client: CarbuApiClient, sample_stations_html: str
     ) -> None:
-        """Test that stations with empty price are excluded."""
+        """An empty price does not mean the station disappeared."""
         with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = sample_stations_html.replace("1930 Zaventem", "1831 Zaventem")
 
@@ -148,9 +148,7 @@ class TestGetFuelStations:
                 fuel_type=FuelType.DIESEL_B7,
             )
 
-            station_ids = [s.station_id for s in stations]
-            assert station_ids == ["12345"]
-            assert "99999" not in station_ids
+            assert {s.station_id: s.price for s in stations} == {"12345": 1.649, "99999": None}
 
     async def test_connection_error_propagates(self, api_client: CarbuApiClient) -> None:
         """Test that connection errors are propagated."""
@@ -165,19 +163,28 @@ class TestGetFuelStations:
                     fuel_type=FuelType.DIESEL_B7,
                 )
 
-    async def test_empty_html_returns_empty_list(self, api_client: CarbuApiClient) -> None:
-        """Test that empty/minimal HTML returns an empty list."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
-            mock_get.return_value = "<html><body></body></html>"
-
+    async def test_advertisement_grid(self, api_client, sample_stations_html):
+        banner = """
+        <div class="stations-grid row"><div class="col-xs-12">
+          <div class="stationItem panel"><div class="pdpads Lead">Heating oil</div></div>
+        </div></div>"""
+        with patch.object(
+            api_client, "_rate_limited_get", return_value=banner + sample_stations_html
+        ):
             stations = await api_client.get_fuel_stations(
-                town="Diegem",
-                postal_code="1831",
-                location_id="BE_bf_279",
-                fuel_type=FuelType.DIESEL_B7,
+                "Diegem", "1831", "BE", FuelType.DIESEL_B7
             )
+            assert [station.station_id for station in stations] == ["12345"]
+        with patch.object(api_client, "_rate_limited_get", return_value=banner):
+            with pytest.raises(CarbuApiParseError):
+                await api_client.get_fuel_stations("Diegem", "1831", "BE", FuelType.DIESEL_B7)
 
-            assert stations == []
+    async def test_missing_listing_raises(self, api_client: CarbuApiClient) -> None:
+        with patch.object(api_client, "_rate_limited_get", return_value="<html></html>"):
+            with pytest.raises(CarbuApiParseError):
+                await api_client.get_fuel_stations(
+                    "Diegem", "1831", "BE_bf_279", FuelType.DIESEL_B7
+                )
 
     async def test_town_is_url_encoded_in_station_request(
         self, api_client: CarbuApiClient, sample_stations_html: str
@@ -409,3 +416,28 @@ class TestGetFuelPrediction:
 
             with pytest.raises(CarbuApiParseError):
                 await api_client.get_fuel_prediction(FuelType.SUPER95_E10)
+
+
+@pytest.mark.parametrize("price", ["0", "-1", "nan", "inf", "invalid"])
+async def test_bad_price(api_client, sample_stations_html, price):
+    page = sample_stations_html.replace('data-price="1.649"', f'data-price="{price}"')
+    with patch.object(api_client, "_rate_limited_get", return_value=page):
+        (station,) = await api_client.get_fuel_stations(
+            "Diegem", "1831", "BE_bf_279", FuelType.DIESEL_B7
+        )
+        assert station.station_id == "12345"
+        assert station.price is None
+
+
+async def test_missing_station_id(api_client, sample_stations_html):
+    page = sample_stations_html.replace('data-id="12345"', "")
+    with patch.object(api_client, "_rate_limited_get", return_value=page):
+        with pytest.raises(CarbuApiParseError):
+            await api_client.get_fuel_stations("Diegem", "1831", "BE_bf_279", FuelType.DIESEL_B7)
+
+
+async def test_mixed_station_rows(api_client, sample_stations_html):
+    page = sample_stations_html.replace("station-content", "new-row", 1)
+    with patch.object(api_client, "_rate_limited_get", return_value=page):
+        with pytest.raises(CarbuApiParseError):
+            await api_client.get_fuel_stations("Lot", "1651", "BE_test", FuelType.DIESEL_B7)

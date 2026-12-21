@@ -85,3 +85,15 @@ async def test_prediction_error_does_not_fail_station_update(
 
     assert len(data) == 3
     assert coordinator.prediction is None
+
+
+@pytest.mark.parametrize("country", ["FR", "LU"])
+async def test_non_belgian_entry_skips_forecast(hass, country):
+    client = AsyncMock(spec=CarbuApiClient)
+    client.get_fuel_stations.return_value = []
+    coordinator = CarbuFuelCoordinator(
+        hass, make_entry(country=country, location_id=f"{country}_town"), client
+    )
+    await coordinator._async_update_data()
+    client.get_fuel_prediction.assert_not_awaited()
+    assert not coordinator.supports_prediction

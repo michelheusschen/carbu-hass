@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from datetime import datetime, timedelta
 from urllib.parse import quote
@@ -162,11 +163,25 @@ class CarbuApiClient:
         soup = BeautifulSoup(html, "html.parser")
         stations: list[FuelStation] = []
 
-        station_grids = soup.find_all("div", class_="stations-grid")
+        # Carbu also wraps heating-oil promotions in station grids.
+        for banner in soup.select("div.stations-grid .stationItem > .pdpads"):
+            grid = banner.find_parent("div", class_="stations-grid")
+            if grid and not grid.select_one(
+                ".station-content, [id^=item_], [data-id], [data-price]"
+            ):
+                grid.decompose()
 
-        for grid in station_grids:
-            station_contents = grid.find_all("div", class_="station-content")
-            for content in station_contents:
+        grids = soup.select("div.stations-grid")
+        if not grids:
+            raise CarbuApiParseError("Station listing not found")
+        for grid in grids:
+            rows = grid.select("div.station-content")
+            records = grid.select("[id^=item_], [data-id][data-price], .stationItem")
+            if len(records) != len(rows):
+                raise CarbuApiParseError("Station records do not match listing rows")
+            if not rows and (grid.find() is not None or grid.get_text(strip=True)):
+                raise CarbuApiParseError("Unrecognized station listing")
+            for content in rows:
                 station = self._parse_single_station(content, fuel_type, postal_code)
                 if station is not None:
                     stations.append(station)
@@ -210,22 +225,17 @@ class CarbuApiClient:
         """Parse a single station-content div into a FuelStation."""
         station_elem = content.select_one("div[id^=item_]")
         if station_elem is None:
-            return None
+            raise CarbuApiParseError("Missing station details")
 
         def attr(key: str) -> str:
             value = station_elem.get(f"data-{key}")
             return value.strip() if isinstance(value, str) else ""
 
-        price_str = attr("price")
-        if not price_str:
-            return None
-
-        try:
-            price = float(price_str)
-        except (ValueError, TypeError):
-            return None
-
         station_id = attr("id")
+        if not station_id:
+            raise CarbuApiParseError("Missing station ID")
+        price = round(_safe_float(attr("price")), 3)
+
         name = attr("name")
         fuel_name = attr("fuelname")
         lat = _safe_float(attr("lat"))
@@ -283,7 +293,7 @@ class CarbuApiClient:
             brand=brand,
             fuel_type_code=fuel_type.code,
             fuel_name=fuel_name,
-            price=round(price, 3),
+            price=price if math.isfinite(price) and price > 0 else None,
             address=address,
             postal_code=station_postal,
             city=city,

@@ -74,6 +74,10 @@ class FuelType(Enum):
 
         return None
 
+    def supports_prediction(self, country: str) -> bool:
+        """Return whether Carbu provides a forecast for this fuel and market."""
+        return country == "BE" and self.prediction_code is not None
+
     @classmethod
     def from_code(cls, code: str) -> FuelType:
         """Look up a FuelType by its carbu.com code."""

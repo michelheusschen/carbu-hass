@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
@@ -24,8 +23,12 @@ if TYPE_CHECKING:
     from .coordinator import CarbuFuelConfigEntry
 
 
-_LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 0
+
+
+def _station_prefix(coordinator: CarbuFuelCoordinator) -> str:
+    """Return the prefix shared by this entry's station sensors."""
+    return f"{DOMAIN}_{coordinator.location_id}_{coordinator.fuel_type.code}_station_"
 
 
 def _station_attributes(station: FuelStation) -> dict[str, Any]:
@@ -47,25 +50,6 @@ def _station_attributes(station: FuelStation) -> dict[str, Any]:
     }
 
 
-def _prediction_unique_id(coordinator: CarbuFuelCoordinator) -> str:
-    """Return unique_id for the per-entry prediction sensor."""
-    return f"{DOMAIN}_{coordinator.postal_code}_{coordinator.fuel_type.code}_prediction"
-
-
-def _lowest_price_unique_id(coordinator: CarbuFuelCoordinator) -> str:
-    """Return unique_id for the per-entry lowest-price sensor."""
-    return f"{DOMAIN}_{coordinator.location_id}_{coordinator.fuel_type.code}_lowest_price"
-
-
-def _device_station_id(device_entry: dr.DeviceEntry) -> str | None:
-    """Return the station identifier stored in a carbu device identifier."""
-    for domain, identifier in device_entry.identifiers:
-        if domain == DOMAIN:
-            return identifier
-
-    return None
-
-
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: CarbuFuelConfigEntry,
@@ -76,96 +60,50 @@ async def async_setup_entry(
 
     async_add_entities([CarbuFuelLowestPriceSensor(coordinator)])
 
-    if coordinator.fuel_type.prediction_code is not None:
+    if coordinator.supports_prediction:
         async_add_entities([CarbuFuelPredictionSensor(coordinator)])
 
-    # Track which station IDs we've already created entities for
-    known_station_ids: set[str] = set()
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    prefix = _station_prefix(coordinator)
+    missing: set[str] = set()
+    loaded: set[str] = set()
 
     @callback
-    def _add_new_entities() -> None:
-        """Add entities for any new stations found by the coordinator."""
-        if coordinator.data is None:
+    def _sync_stations() -> None:
+        """Remove a station only after two valid listings omit it."""
+        if not coordinator.last_update_success:
             return
 
-        current_station_ids = set(coordinator.data)
-        expected_unique_ids = {
-            f"{DOMAIN}_{station_id}_{coordinator.fuel_type.code}"
-            for station_id in current_station_ids
-        }
-        expected_unique_ids.add(_lowest_price_unique_id(coordinator))
-        if coordinator.fuel_type.prediction_code is not None:
-            expected_unique_ids.add(_prediction_unique_id(coordinator))
-
-        # Remove entities that no longer exist in the parsed station list.
-        entity_registry = er.async_get(hass)
-        unique_id_prefix = f"{DOMAIN}_"
-
-        removed_count = 0
-        for registry_entry in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
-            unique_id = registry_entry.unique_id
-            if not unique_id.startswith(unique_id_prefix):
+        expected = {f"{prefix}{station_id}": station_id for station_id in coordinator.data}
+        # Load previously registered stations even during a price outage.
+        new = {uid for uid, key in expected.items() if coordinator.data[key].price is not None}
+        absent = set()
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if entity.platform != DOMAIN or not entity.unique_id.startswith(prefix):
                 continue
-
-            if unique_id not in expected_unique_ids:
-                entity_registry.async_remove(registry_entry.entity_id)
-                # Also forget this station ID from our in-memory set when the
-                # unique_id follows the current DOMAIN_station_fuel format.
-                station_id = unique_id.removeprefix(unique_id_prefix).rsplit("_", 1)[0]
-                if station_id:
-                    known_station_ids.discard(station_id)
-                removed_count += 1
-
-        if removed_count:
-            _LOGGER.debug(
-                "Removed %d stale fuel station entities for %s",
-                removed_count,
-                coordinator.fuel_type.label,
-            )
-
-        # Remove stale station devices that no longer have any entities.
-        device_registry = dr.async_get(hass)
-        removed_device_count = 0
-        for device_entry in dr.async_entries_for_config_entry(device_registry, entry.entry_id):
-            device_station = _device_station_id(device_entry)
-            if device_station is None or device_station.startswith("prediction_"):
+            if entity.unique_id in expected:
+                new.add(entity.unique_id)
                 continue
-
-            if device_station in current_station_ids:
+            if entity.unique_id not in missing:
+                absent.add(entity.unique_id)
                 continue
+            loaded.discard(entity.unique_id)
+            registry.async_remove(entity.entity_id)
+            if entity.device_id and not er.async_entries_for_device(
+                registry, entity.device_id, include_disabled_entities=True
+            ):
+                devices.async_remove_device(entity.device_id)
 
-            if er.async_entries_for_device(entity_registry, device_entry.id):
-                continue
+        missing.clear()
+        missing.update(absent)
+        new -= loaded
+        if new:
+            async_add_entities([CarbuFuelStationSensor(coordinator, expected[key]) for key in new])
+            loaded.update(new)
 
-            device_registry.async_remove_device(device_entry.id)
-            removed_device_count += 1
-
-        if removed_device_count:
-            _LOGGER.debug(
-                "Removed %d stale fuel station devices for %s",
-                removed_device_count,
-                coordinator.fuel_type.label,
-            )
-
-        new_entities: list[CarbuFuelStationSensor] = []
-        for station_id in current_station_ids:
-            if station_id not in known_station_ids:
-                known_station_ids.add(station_id)
-                new_entities.append(CarbuFuelStationSensor(coordinator, station_id))
-
-        if new_entities:
-            _LOGGER.debug(
-                "Adding %d new fuel station entities for %s",
-                len(new_entities),
-                coordinator.fuel_type.label,
-            )
-            async_add_entities(new_entities)
-
-    # Add entities for the initial data
-    _add_new_entities()
-
-    # Listen for future updates to add new stations dynamically
-    entry.async_on_unload(coordinator.async_add_listener(_add_new_entities))
+    _sync_stations()
+    entry.async_on_unload(coordinator.async_add_listener(_sync_stations))
 
 
 class CarbuFuelStationSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorEntity):
@@ -189,7 +127,7 @@ class CarbuFuelStationSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorEnti
         super().__init__(coordinator)
         self._station_id = station_id
 
-        self._attr_unique_id = f"{DOMAIN}_{station_id}_{coordinator.fuel_type.code}"
+        self._attr_unique_id = f"{_station_prefix(coordinator)}{station_id}"
 
         self._attr_name = coordinator.fuel_type.label
 
@@ -254,7 +192,9 @@ class CarbuFuelLowestPriceSensor(CoordinatorEntity[CarbuFuelCoordinator], Sensor
     def __init__(self, coordinator: CarbuFuelCoordinator) -> None:
         """Initialize the lowest-price sensor."""
         super().__init__(coordinator)
-        self._attr_unique_id = _lowest_price_unique_id(coordinator)
+        self._attr_unique_id = (
+            f"{DOMAIN}_{coordinator.location_id}_{coordinator.fuel_type.code}_lowest_price"
+        )
         self._attr_name = f"{coordinator.postal_code} {coordinator.fuel_type.label} lowest price"
 
     @property
@@ -305,7 +245,9 @@ class CarbuFuelPredictionSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorE
     def __init__(self, coordinator: CarbuFuelCoordinator) -> None:
         """Initialize the prediction sensor."""
         super().__init__(coordinator)
-        self._attr_unique_id = _prediction_unique_id(coordinator)
+        self._attr_unique_id = (
+            f"{DOMAIN}_{coordinator.location_id}_{coordinator.fuel_type.code}_prediction"
+        )
         self._attr_name = f"{coordinator.fuel_type.label} prediction"
 
     @property
@@ -341,7 +283,7 @@ class CarbuFuelPredictionSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorE
             identifiers={
                 (
                     DOMAIN,
-                    f"prediction_{self.coordinator.postal_code}_{self.coordinator.fuel_type.code}",
+                    f"prediction_{self.coordinator.location_id}_{self.coordinator.fuel_type.code}",
                 )
             },
             name=f"{self.coordinator.postal_code} {self.coordinator.fuel_type.label}",
