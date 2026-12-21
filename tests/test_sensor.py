@@ -395,3 +395,78 @@ async def test_remove_unsupported_prediction_on_upgrade(
         assert devices.async_get(device.id) is None
         assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 2
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_change_search_area(hass, enable_custom_integrations, sample_stations_html):
+    """Changing area removes known out-of-scope stations after a successful refresh."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    with (
+        patch("custom_components.carbu_fuel.async_get_clientsession"),
+        patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html) as fetch,
+        patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        registry = er.async_get(hass)
+        lowest = registry.async_get_entity_id(
+            "sensor", DOMAIN, "carbu_fuel_BE_bf_279_GO_lowest_price"
+        )
+        assert hass.states.get(lowest).state == "1.649"
+        assert not entry.options
+        for radius, price, postal in [
+            ("5", "1.639", "1830"),
+            ("10", "1.609", "1651"),
+            ("5", "1.639", "1830"),
+            ("0", "1.649", "1831"),
+        ]:
+            flow = await hass.config_entries.options.async_init(entry.entry_id)
+            await hass.config_entries.options.async_configure(
+                flow["flow_id"], {"radius_km": radius}
+            )
+            await hass.async_block_till_done()
+            assert entry.options["radius_km"] == radius
+            state = hass.states.get(lowest)
+            assert state.state == price
+            assert state.attributes["postal_code"] == postal
+            assert state.attributes["entry_postal_code"] == "1831"
+            station_id = state.attributes["station_id"]
+            station = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"carbu_fuel_BE_bf_279_GO_station_{station_id}"
+            )
+            assert hass.states.get(station).state == price
+            assert (
+                len(er.async_entries_for_config_entry(registry, entry.entry_id))
+                == {"5": 4, "10": 5, "0": 3}[radius]
+            )
+        assert fetch.await_count == 5
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_failed_area_change_keeps_entities(
+    hass, enable_custom_integrations, sample_stations_html
+):
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    with (
+        patch("custom_components.carbu_fuel.async_get_clientsession"),
+        patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html) as fetch,
+        patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        registry = er.async_get(hass)
+        hass.config_entries.async_update_entry(entry, options={"radius_km": "10"})
+        await hass.async_block_till_done()
+        uid = "carbu_fuel_BE_bf_279_GO_station_21313"
+        original = registry.async_get_entity_id("sensor", DOMAIN, uid)
+        assert original
+        fetch.return_value = "<html>maintenance</html>"
+        hass.config_entries.async_update_entry(entry, options={"radius_km": "5"})
+        await hass.async_block_till_done()
+        assert not entry.runtime_data.last_update_success
+        assert registry.async_get(original)
+        fetch.return_value = sample_stations_html
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        assert registry.async_get(original) is None
+        assert await hass.config_entries.async_unload(entry.entry_id)

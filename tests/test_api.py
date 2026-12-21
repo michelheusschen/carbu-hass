@@ -516,3 +516,26 @@ async def test_mixed_station_rows(api_client, sample_stations_html):
     with patch.object(api_client, "_get_text", return_value=page):
         with pytest.raises(CarbuApiParseError):
             await api_client.get_fuel_stations("Lot", "1651", "BE_test", FuelType.DIESEL_B7)
+
+
+@pytest.mark.parametrize("radius", [5, 10])
+async def test_radius_uses_unrounded_distance(api_client, sample_stations_html, radius):
+    page = sample_stations_html.replace(
+        'data-distance="5.5299623109514"', f'data-distance="{radius}"'
+    ).replace('data-distance="0.5"', f'data-distance="{radius}.001"')
+    with patch.object(api_client, "_get_text", return_value=page) as fetch:
+        stations = await api_client.get_fuel_stations(
+            "Diegem", "1831", "BE", FuelType.DIESEL_B7, radius_km=radius
+        )
+    fetch.assert_awaited_once()
+    assert [s.postal_code for s in stations] == ["1830", "1930", "1651"]
+
+
+@pytest.mark.parametrize("distance", ["", "nan", "-1", "unknown"])
+async def test_invalid_radius_distance_rejects_listing(api_client, sample_stations_html, distance):
+    page = sample_stations_html.replace('data-distance="0.5"', f'data-distance="{distance}"')
+    with patch.object(api_client, "_get_text", return_value=page):
+        with pytest.raises(CarbuApiParseError, match="distance"):
+            await api_client.get_fuel_stations(
+                "Diegem", "1831", "BE", FuelType.DIESEL_B7, radius_km=5
+            )
