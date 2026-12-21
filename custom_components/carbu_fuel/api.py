@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -37,6 +38,10 @@ class CarbuApiParseError(CarbuApiError):
     """Exception for parsing errors."""
 
 
+class CarbuNoStationsError(CarbuApiError):
+    """Carbu explicitly reports no stations for this search."""
+
+
 class CarbuApiClient:
     """Async client for carbu.com scraping.
 
@@ -48,17 +53,17 @@ class CarbuApiClient:
         """Initialize the API client."""
         self._session = session
 
-    async def _rate_limited_get(self, url: str) -> str:
-        """Perform a rate-limited GET request and return the response text."""
+    async def _get_text(self, url: str, *, params: dict[str, str] | None = None) -> str:
+        """Fetch a page as text."""
         headers = {
             "User-Agent": USER_AGENT,
         }
 
         try:
             async with self._session.get(
-                url, headers=headers, timeout=aiohttp.ClientTimeout(total=30)
+                url, params=params, headers=headers, timeout=aiohttp.ClientTimeout(total=30)
             ) as response:
-                if response.status != 200:  # noqa: PLR2004
+                if response.status != 200:
                     msg = f"HTTP {response.status} from {url}"
                     raise CarbuApiConnectionError(msg)
                 return await response.text()
@@ -81,28 +86,25 @@ class CarbuApiClient:
             CarbuApiParseError: On JSON parsing errors.
 
         """
-        url = f"{CARBU_LOCATION_URL}?location={postal_code}&SHRT=1"
-        text = await self._rate_limited_get(url)
-
+        text = await self._get_text(
+            CARBU_LOCATION_URL, params={"location": postal_code, "SHRT": "1"}
+        )
         try:
-            raw_locations = json.loads(text)
-        except (json.JSONDecodeError, TypeError) as err:
-            msg = f"Failed to parse location response for postal code {postal_code}"
-            raise CarbuApiParseError(msg) from err
-
-        locations: list[Location] = []
-        for item in raw_locations:
-            item_country = item.get("c", "")
-            item_postal = item.get("pc", "")
-            if (
-                item_country
-                and item_postal
-                and item_country.upper() == country.upper()
-                and str(item_postal) == str(postal_code)
-            ):
+            rows = json.loads(text)
+            if not isinstance(rows, list):
+                raise ValueError("Expected a list of locations")
+            locations = []
+            for item in rows:
+                if not isinstance(item, dict) or not isinstance(item.get("c"), str):
+                    raise ValueError("Invalid location")
+                if item["c"].upper() != country.upper() or str(item.get("pc")) != postal_code:
+                    continue
+                if not all(isinstance(item.get(k), str) and item[k].strip() for k in ("id", "n")):
+                    raise ValueError("Invalid location identity")
                 locations.append(Location.from_api_dict(item))
-
-        return locations
+            return locations
+        except (ValueError, TypeError, OverflowError) as err:
+            raise CarbuApiParseError("Invalid location response") from err
 
     async def get_fuel_stations(
         self,
@@ -110,6 +112,7 @@ class CarbuApiClient:
         postal_code: str,
         location_id: str,
         fuel_type: FuelType,
+        country: str = "BE",
     ) -> list[FuelStation]:
         """Fetch fuel stations with prices for a location and fuel type.
 
@@ -120,6 +123,7 @@ class CarbuApiClient:
             postal_code: Postal code.
             location_id: Carbu.com location ID (e.g. "BE_bf_279").
             fuel_type: The fuel type to query.
+            country: Fallback country for station links without a market.
 
         Returns:
             List of FuelStation objects sorted by distance.
@@ -137,9 +141,11 @@ class CarbuApiClient:
             f"{town_path}/{postal_code_path}/{location_id_path}"
         )
         _LOGGER.debug("Fetching fuel stations from %s", url)
-        text = await self._rate_limited_get(url)
+        text = await self._get_text(url)
 
-        return self._parse_stations_html(text, fuel_type, postal_code)
+        return await asyncio.to_thread(
+            self._parse_stations_html, text, fuel_type, postal_code, country
+        )
 
     async def get_fuel_prediction(self, fuel_type: FuelType) -> FuelPrediction | None:
         """Fetch market-level fuel trend prediction for a supported fuel type.
@@ -152,12 +158,12 @@ class CarbuApiClient:
 
         url = CARBU_PREDICTION_URL_TEMPLATE.format(prediction_code=quote(prediction_code, safe=""))
         _LOGGER.debug("Fetching fuel prediction from %s", url)
-        text = await self._rate_limited_get(url)
+        text = await self._get_text(url)
 
         return self._parse_prediction_html(text)
 
     def _parse_stations_html(
-        self, html: str, fuel_type: FuelType, postal_code: str
+        self, html: str, fuel_type: FuelType, postal_code: str, country: str
     ) -> list[FuelStation]:
         """Parse the carbu.com station listing HTML into FuelStation objects."""
         soup = BeautifulSoup(html, "html.parser")
@@ -173,6 +179,8 @@ class CarbuApiClient:
 
         grids = soup.select("div.stations-grid")
         if not grids:
+            if "geen tankstations vinden in deze regio" in soup.get_text(" ", strip=True).lower():
+                raise CarbuNoStationsError("No matching stations in this area")
             raise CarbuApiParseError("Station listing not found")
         for grid in grids:
             rows = grid.select("div.station-content")
@@ -182,7 +190,7 @@ class CarbuApiClient:
             if not rows and (grid.find() is not None or grid.get_text(strip=True)):
                 raise CarbuApiParseError("Unrecognized station listing")
             for content in rows:
-                station = self._parse_single_station(content, fuel_type, postal_code)
+                station = self._parse_single_station(content, fuel_type, postal_code, country)
                 if station is not None:
                     stations.append(station)
 
@@ -221,6 +229,7 @@ class CarbuApiClient:
         content: Tag,
         fuel_type: FuelType,
         postal_code: str,
+        country: str,
     ) -> FuelStation | None:
         """Parse a single station-content div into a FuelStation."""
         station_elem = content.select_one("div[id^=item_]")
@@ -245,12 +254,10 @@ class CarbuApiClient:
         logo_url = f"{CARBU_LOGO_CDN}/{logo_file}" if logo_file else ""
         distance = _safe_float(attr("distance"))
 
-        # Extract brand from URL
         brand = _extract_brand_from_url(url)
 
-        # Parse address
         raw_address = attr("address")
-        address_parts = raw_address.split("<br/>")
+        address_parts = re.split(r"<br\s*/?>", raw_address, flags=re.I)
         address = ", ".join(part.strip() for part in address_parts if part.strip())
 
         # Extract postal code from address (second part: "1651 Lot")
@@ -264,28 +271,20 @@ class CarbuApiClient:
         if station_postal != postal_code:
             return None
 
-        # Extract city (locality)
-        city = ""
-        locality_elem = content.find("a", class_="discreteLink")
-        if locality_elem:
-            span = locality_elem.find("span", itemprop="locality")
-            if span:
-                city = span.get_text(strip=True)
+        locality = content.select_one("a.discreteLink span[itemprop=locality]")
+        city = locality.get_text(strip=True) if locality else ""
 
-        # Extract date
         date = ""
-        date_match = re.search(r"Update-datum:\s+(\d{2}/\d{2}/\d{2})", content.get_text())
+        date_match = re.search(
+            r"(?:Update-datum|Mise à jour)\s*:\s*(\d{2}/\d{2}/\d{2,4})", content.get_text(" ")
+        )
         if date_match:
             date = date_match.group(1)
 
-        # Derive country from location_id prefix or default
-        country = "BE"
-        if url:
-            # URL contains country info like /belgie/ /france/ /luxembourg/
-            if "/france/" in url:
-                country = "FR"
-            elif "/luxembourg/" in url:
-                country = "LU"
+        if "/france/" in url:
+            country = "FR"
+        elif "/luxembourg/" in url:
+            country = "LU"
 
         return FuelStation(
             station_id=station_id,
@@ -549,14 +548,7 @@ def _extract_brand_from_url(url: str) -> str:
 
     URLs look like: https://carbu.com/belgie/index.php/station/texaco/lot/1651/21313
     """
-    try:
-        # Split after /station/ and take the brand segment
-        if "/station/" in url:
-            after_station = url.split("/station/")[1]
-            return after_station.split("/")[0].title()
-    except (IndexError, AttributeError):
-        pass
-    return ""
+    return url.partition("/station/")[2].partition("/")[0].title()
 
 
 def _parse_series_float_values(raw_series: str) -> list[float | None]:

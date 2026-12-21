@@ -13,7 +13,7 @@ from homeassistant.helpers.selector import (
     SelectSelectorMode,
 )
 
-from .api import CarbuApiClient, CarbuApiError
+from .api import CarbuApiClient, CarbuApiError, CarbuApiParseError, CarbuNoStationsError
 from .const import (
     CONF_COUNTRY,
     CONF_FUEL_TYPE,
@@ -59,6 +59,8 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
                     postal_code=user_input[CONF_POSTAL_CODE],
                     country=user_input[CONF_COUNTRY],
                 )
+            except CarbuApiParseError:
+                errors["base"] = "unexpected_response"
             except CarbuApiError:
                 errors["base"] = "cannot_connect"
             else:
@@ -142,11 +144,16 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
             client = CarbuApiClient(session)
             try:
                 stations = await client.get_fuel_stations(
+                    country=self._data[CONF_COUNTRY],
                     town=self._data[CONF_TOWN],
                     postal_code=self._data[CONF_POSTAL_CODE],
                     location_id=self._data[CONF_LOCATION_ID],
                     fuel_type=fuel_type,
                 )
+            except CarbuNoStationsError:
+                errors[CONF_FUEL_TYPE] = "no_stations_for_fuel"
+            except CarbuApiParseError:
+                errors["base"] = "unexpected_response"
             except CarbuApiError:
                 errors["base"] = "cannot_connect"
             else:

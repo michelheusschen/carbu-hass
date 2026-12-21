@@ -10,6 +10,7 @@ from custom_components.carbu_fuel.api import (
     CarbuApiClient,
     CarbuApiConnectionError,
     CarbuApiParseError,
+    CarbuNoStationsError,
 )
 from custom_components.carbu_fuel.const import FuelType
 
@@ -31,15 +32,15 @@ class _MockResponse:
         return self._body
 
 
-class TestRateLimitedGet:
-    """Tests for CarbuApiClient._rate_limited_get."""
+class TestGetText:
+    """Tests for CarbuApiClient._get_text."""
 
     async def test_successful_request_returns_text(self, mock_session) -> None:
         """Test successful request path without patching internal aiohttp usage."""
         mock_session.get.return_value = _MockResponse(200, "ok")
         client = CarbuApiClient(mock_session)
 
-        text = await client._rate_limited_get("https://example.invalid")
+        text = await client._get_text("https://example.invalid")
 
         assert text == "ok"
 
@@ -51,7 +52,7 @@ class TestGetLocations:
         self, api_client: CarbuApiClient, sample_location_api_response: str
     ) -> None:
         """Test that locations matching postal code and country are returned."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = sample_location_api_response
 
             locations = await api_client.get_locations("1831", "BE")
@@ -69,7 +70,7 @@ class TestGetLocations:
         self, api_client: CarbuApiClient, sample_location_api_response: str
     ) -> None:
         """Test that only locations from the requested country are returned."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = sample_location_api_response
 
             locations = await api_client.get_locations("1831", "LU")
@@ -82,7 +83,7 @@ class TestGetLocations:
         self, api_client: CarbuApiClient, sample_location_api_response: str
     ) -> None:
         """Test that an empty list is returned if no postal code matches."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = sample_location_api_response
 
             locations = await api_client.get_locations("9999", "BE")
@@ -90,7 +91,7 @@ class TestGetLocations:
 
     async def test_connection_error_propagates(self, api_client: CarbuApiClient) -> None:
         """Test that connection errors from the HTTP request propagate."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.side_effect = CarbuApiConnectionError("timeout")
 
             with pytest.raises(CarbuApiConnectionError):
@@ -98,7 +99,7 @@ class TestGetLocations:
 
     async def test_invalid_json_raises_parse_error(self, api_client: CarbuApiClient) -> None:
         """Test that invalid JSON raises CarbuApiParseError."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = "not valid json{{"
 
             with pytest.raises(CarbuApiParseError):
@@ -112,7 +113,7 @@ class TestGetFuelStations:
         self, api_client: CarbuApiClient, sample_stations_html: str
     ) -> None:
         """Test that individual station fields are correctly parsed."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = sample_stations_html
 
             stations = await api_client.get_fuel_stations(
@@ -138,7 +139,7 @@ class TestGetFuelStations:
         self, api_client: CarbuApiClient, sample_stations_html: str
     ) -> None:
         """An empty price does not mean the station disappeared."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = sample_stations_html.replace("1930 Zaventem", "1831 Zaventem")
 
             stations = await api_client.get_fuel_stations(
@@ -152,7 +153,7 @@ class TestGetFuelStations:
 
     async def test_connection_error_propagates(self, api_client: CarbuApiClient) -> None:
         """Test that connection errors are propagated."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.side_effect = CarbuApiConnectionError("timeout")
 
             with pytest.raises(CarbuApiConnectionError):
@@ -168,19 +169,26 @@ class TestGetFuelStations:
         <div class="stations-grid row"><div class="col-xs-12">
           <div class="stationItem panel"><div class="pdpads Lead">Heating oil</div></div>
         </div></div>"""
-        with patch.object(
-            api_client, "_rate_limited_get", return_value=banner + sample_stations_html
-        ):
+        with patch.object(api_client, "_get_text", return_value=banner + sample_stations_html):
             stations = await api_client.get_fuel_stations(
                 "Diegem", "1831", "BE", FuelType.DIESEL_B7
             )
             assert [station.station_id for station in stations] == ["12345"]
-        with patch.object(api_client, "_rate_limited_get", return_value=banner):
+        with patch.object(api_client, "_get_text", return_value=banner):
             with pytest.raises(CarbuApiParseError):
                 await api_client.get_fuel_stations("Diegem", "1831", "BE", FuelType.DIESEL_B7)
 
+    async def test_explicit_no_results(self, api_client):
+        page = (
+            "<b>Voor dit type brandstof of tankkaart konden wij "
+            "geen tankstations vinden in deze regio.</b>"
+        )
+        with patch.object(api_client, "_get_text", return_value=page):
+            with pytest.raises(CarbuNoStationsError):
+                await api_client.get_fuel_stations("Diegem", "1831", "BE", FuelType.SUPER98_E10)
+
     async def test_missing_listing_raises(self, api_client: CarbuApiClient) -> None:
-        with patch.object(api_client, "_rate_limited_get", return_value="<html></html>"):
+        with patch.object(api_client, "_get_text", return_value="<html></html>"):
             with pytest.raises(CarbuApiParseError):
                 await api_client.get_fuel_stations(
                     "Diegem", "1831", "BE_bf_279", FuelType.DIESEL_B7
@@ -190,7 +198,7 @@ class TestGetFuelStations:
         self, api_client: CarbuApiClient, sample_stations_html: str
     ) -> None:
         """Test that town names are URL-encoded in station requests."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = sample_stations_html
 
             await api_client.get_fuel_stations(
@@ -251,7 +259,7 @@ class TestGetFuelStations:
         </html>
         """
 
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = html
 
             stations = await api_client.get_fuel_stations(
@@ -309,7 +317,7 @@ class TestGetFuelStations:
         </html>
         """
 
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = html
 
             stations = await api_client.get_fuel_stations(
@@ -345,7 +353,7 @@ class TestGetFuelPrediction:
         </body></html>
         """
 
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = html
 
             prediction = await api_client.get_fuel_prediction(FuelType.DIESEL_B7)
@@ -383,7 +391,7 @@ class TestGetFuelPrediction:
         </body></html>
         """
 
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = html
 
             prediction = await api_client.get_fuel_prediction(FuelType.SUPER95_E10)
@@ -400,7 +408,7 @@ class TestGetFuelPrediction:
         api_client: CarbuApiClient,
     ) -> None:
         """Test that unsupported fuels return no prediction."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             prediction = await api_client.get_fuel_prediction(FuelType.SUPER98_E5)
 
             assert prediction is None
@@ -411,17 +419,32 @@ class TestGetFuelPrediction:
         api_client: CarbuApiClient,
     ) -> None:
         """Test that malformed prediction HTML raises CarbuApiParseError."""
-        with patch.object(api_client, "_rate_limited_get", new_callable=AsyncMock) as mock_get:
+        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = "<html><body>No chart here</body></html>"
 
             with pytest.raises(CarbuApiParseError):
                 await api_client.get_fuel_prediction(FuelType.SUPER95_E10)
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "null",
+        '{"error":"offline"}',
+        "[null]",
+        '[{"c":"BE","pc":"1831","id":"a","n":"b","lat":null}]',
+    ],
+)
+async def test_bad_locations(api_client, body):
+    with patch.object(api_client, "_get_text", return_value=body):
+        with pytest.raises(CarbuApiParseError):
+            await api_client.get_locations("1831", "BE")
+
+
 @pytest.mark.parametrize("price", ["0", "-1", "nan", "inf", "invalid"])
 async def test_bad_price(api_client, sample_stations_html, price):
     page = sample_stations_html.replace('data-price="1.649"', f'data-price="{price}"')
-    with patch.object(api_client, "_rate_limited_get", return_value=page):
+    with patch.object(api_client, "_get_text", return_value=page):
         (station,) = await api_client.get_fuel_stations(
             "Diegem", "1831", "BE_bf_279", FuelType.DIESEL_B7
         )
@@ -429,15 +452,26 @@ async def test_bad_price(api_client, sample_stations_html, price):
         assert station.price is None
 
 
+@pytest.mark.parametrize("country", ["FR", "LU"])
+async def test_country_fallback(api_client, sample_stations_html, country):
+    page = sample_stations_html.replace("/belgie/", "/").replace("Update-datum:", "Mise à jour :")
+    with patch.object(api_client, "_get_text", return_value=page):
+        (station,) = await api_client.get_fuel_stations(
+            "Test", "1831", "test", FuelType.DIESEL_B7, country
+        )
+        assert station.country == country
+        assert station.date == "16/04/26"
+
+
 async def test_missing_station_id(api_client, sample_stations_html):
     page = sample_stations_html.replace('data-id="12345"', "")
-    with patch.object(api_client, "_rate_limited_get", return_value=page):
+    with patch.object(api_client, "_get_text", return_value=page):
         with pytest.raises(CarbuApiParseError):
             await api_client.get_fuel_stations("Diegem", "1831", "BE_bf_279", FuelType.DIESEL_B7)
 
 
 async def test_mixed_station_rows(api_client, sample_stations_html):
     page = sample_stations_html.replace("station-content", "new-row", 1)
-    with patch.object(api_client, "_rate_limited_get", return_value=page):
+    with patch.object(api_client, "_get_text", return_value=page):
         with pytest.raises(CarbuApiParseError):
             await api_client.get_fuel_stations("Lot", "1651", "BE_test", FuelType.DIESEL_B7)
