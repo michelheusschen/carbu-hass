@@ -470,6 +470,47 @@ async def test_missing_station_id(api_client, sample_stations_html):
             await api_client.get_fuel_stations("Diegem", "1831", "BE_bf_279", FuelType.DIESEL_B7)
 
 
+def forecast_chart(price, baseline=1800):
+    return f"""var option={{
+        "xAxis":{{"data":["17/04/2026","+1","+2","+3","+4","+5"]}},
+        "series":[{{"name":"Maximum prijs (Voorspellingen)",
+        "data":[{baseline},null,null,null,null,{price}]}}]
+    }};"""
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_rounded_duplicate_forecast(api_client, reverse):
+    charts = [forecast_chart(630, 608), forecast_chart(629.593, 608.361)]
+    if reverse:
+        charts.reverse()
+    with patch.object(api_client, "_get_text", return_value="".join(charts)):
+        prediction = await api_client.get_fuel_prediction(FuelType.SUPER95_E10)
+    assert prediction.trend_percent == 3.49
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        forecast_chart(1820.5),
+        forecast_chart(1810.2).replace("17/04", "18/04"),
+        forecast_chart(1810.2) + forecast_chart(1810.4),
+    ],
+)
+async def test_conflicting_charts(api_client, other):
+    page = forecast_chart(1810) + other
+    with patch.object(api_client, "_get_text", return_value=page):
+        with pytest.raises(CarbuApiParseError, match="Conflicting"):
+            await api_client.get_fuel_prediction(FuelType.DIESEL_B7)
+
+
+async def test_js_option_with_formatter(api_client):
+    page = forecast_chart(1810).replace('"series"', '"formatter":function(){}, "series"')
+    with patch.object(api_client, "_get_text", return_value=page):
+        prediction = await api_client.get_fuel_prediction(FuelType.DIESEL_B7)
+    assert prediction.predicted_price == 1.81
+    assert prediction.forecast_date == "22/04/2026"
+
+
 async def test_mixed_station_rows(api_client, sample_stations_html):
     page = sample_stations_html.replace("station-content", "new-row", 1)
     with patch.object(api_client, "_get_text", return_value=page):

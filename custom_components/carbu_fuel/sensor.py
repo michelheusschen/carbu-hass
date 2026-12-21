@@ -271,9 +271,10 @@ class CarbuFuelPredictionSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorE
         return {
             "baseline_date": prediction.baseline_date,
             "forecast_date": prediction.forecast_date,
+            "forecast_date_is_estimate": True,
             "baseline_price": prediction.baseline_price,
             "predicted_price": prediction.predicted_price,
-            "method": "carbu max-price forecast page (+5 workday trend)",
+            "method": "Carbu Belgian maximum price (+5 chart marker)",
         }
 
     @property
