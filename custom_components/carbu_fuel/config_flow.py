@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
+)
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -19,6 +26,7 @@ from .const import (
     CONF_FUEL_TYPE,
     CONF_LOCATION_ID,
     CONF_POSTAL_CODE,
+    CONF_STATISTICS,
     CONF_TOWN,
     DOMAIN,
     SUPPORTED_COUNTRIES,
@@ -38,6 +46,12 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 2
     MINOR_VERSION = 2
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> CarbuOptionsFlow:
+        """Configure an existing entry."""
+        return CarbuOptionsFlow()
 
     def __init__(self) -> None:
         """Initialize the config flow."""
@@ -189,4 +203,25 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="fuel_type",
             data_schema=schema,
             errors=errors,
+        )
+
+
+class CarbuOptionsFlow(OptionsFlowWithReload):
+    """Manage price sensor settings."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Configure price history for this entry."""
+        if user_input is not None:
+            return self.async_create_entry(title="", data=user_input)
+
+        options = self.config_entry.options
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_STATISTICS, default=options.get(CONF_STATISTICS, False)
+                    ): BooleanSelector(),
+                }
+            ),
         )

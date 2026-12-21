@@ -5,14 +5,14 @@ from __future__ import annotations
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.const import PERCENTAGE
 from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import CONF_STATISTICS, DOMAIN
 from .coordinator import CarbuFuelCoordinator
 from .models import FuelStation
 
@@ -125,6 +125,8 @@ class CarbuFuelStationSensor(CoordinatorEntity[CarbuFuelCoordinator], SensorEnti
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
+        if coordinator.config_entry.options.get(CONF_STATISTICS, False):
+            self._attr_state_class = SensorStateClass.MEASUREMENT
         self._station_id = station_id
 
         self._attr_unique_id = f"{_station_prefix(coordinator)}{station_id}"
@@ -192,6 +194,8 @@ class CarbuFuelLowestPriceSensor(CoordinatorEntity[CarbuFuelCoordinator], Sensor
     def __init__(self, coordinator: CarbuFuelCoordinator) -> None:
         """Initialize the lowest-price sensor."""
         super().__init__(coordinator)
+        if coordinator.config_entry.options.get(CONF_STATISTICS, False):
+            self._attr_state_class = SensorStateClass.MEASUREMENT
         self._attr_unique_id = (
             f"{DOMAIN}_{coordinator.location_id}_{coordinator.fuel_type.code}_lowest_price"
         )

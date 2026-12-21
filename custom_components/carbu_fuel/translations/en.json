@@ -34,5 +34,18 @@
     "abort": {
       "already_configured": "This location and fuel type combination is already configured."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Price settings",
+        "data": {
+          "long_term_statistics": "Long-term price statistics"
+        },
+        "data_description": {
+          "long_term_statistics": "Store hourly price statistics beyond normal history retention."
+        }
+      }
+    }
   }
 }

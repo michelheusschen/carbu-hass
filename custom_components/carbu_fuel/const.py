@@ -16,6 +16,7 @@ CONF_POSTAL_CODE = "postal_code"
 CONF_TOWN = "town"
 CONF_LOCATION_ID = "location_id"
 CONF_FUEL_TYPE = "fuel_type"
+CONF_STATISTICS = "long_term_statistics"
 
 # Carbu.com base URLs
 CARBU_BASE_URL = "https://carbu.com"
