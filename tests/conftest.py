@@ -2,85 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
-import threading
-from collections.abc import Generator
-from datetime import UTC
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from homeassistant.core import HassJob, HomeAssistant
-from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component import plugins as ha_plugins
-from pytest_homeassistant_custom_component.plugins import (
-    get_scheduled_timer_handles,
-    long_repr_strings,
-)
+from homeassistant.core import HomeAssistant
 
 from custom_components.carbu_fuel.api import CarbuApiClient
-from custom_components.carbu_fuel.const import FuelType
 from custom_components.carbu_fuel.coordinator import CarbuFuelCoordinator
 from custom_components.carbu_fuel.models import FuelStation, Location
 
+from . import make_entry
+
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
-
-
-@pytest.fixture(autouse=True)
-def verify_cleanup(
-    event_loop: asyncio.AbstractEventLoop,
-    expected_lingering_tasks: bool,
-    expected_lingering_timers: bool,
-) -> Generator[None]:
-    """Verify test cleanup while allowing HA's shutdown helper thread."""
-    threads_before = frozenset(threading.enumerate())
-    tasks_before = asyncio.all_tasks(event_loop)
-    yield
-
-    event_loop.run_until_complete(event_loop.shutdown_default_executor())
-
-    if len(ha_plugins.INSTANCES) >= 2:
-        count = len(ha_plugins.INSTANCES)
-        for inst in ha_plugins.INSTANCES:
-            inst.stop()
-        pytest.exit(f"Detected non stopped instances ({count}), aborting test run")
-
-    tasks = asyncio.all_tasks(event_loop) - tasks_before
-    for task in tasks:
-        if expected_lingering_tasks:
-            ha_plugins._LOGGER.warning("Lingering task after test %r", task)
-        else:
-            pytest.fail(f"Lingering task after test {task!r}")
-        task.cancel()
-    if tasks:
-        event_loop.run_until_complete(asyncio.wait(tasks))
-
-    for handle in get_scheduled_timer_handles(event_loop):
-        if not handle.cancelled():
-            with long_repr_strings():
-                if expected_lingering_timers:
-                    ha_plugins._LOGGER.warning("Lingering timer after test %r", handle)
-                elif handle._args and isinstance(job := handle._args[-1], HassJob):
-                    if job.cancel_on_shutdown:
-                        continue
-                    pytest.fail(f"Lingering timer after job {job!r}")
-                else:
-                    pytest.fail(f"Lingering timer after test {handle!r}")
-                handle.cancel()
-
-    threads = frozenset(threading.enumerate()) - threads_before
-    for thread in threads:
-        assert (
-            isinstance(thread, threading._DummyThread)
-            or thread.name.startswith("waitpid-")
-            or thread.name.endswith("(_run_safe_shutdown_loop)")
-        )
-
-    try:
-        assert dt_util.DEFAULT_TIME_ZONE is UTC
-    finally:
-        dt_util.DEFAULT_TIME_ZONE = UTC
 
 
 @pytest.fixture
@@ -213,13 +148,6 @@ def mock_coordinator(
     sample_fuel_stations: list[FuelStation],
 ) -> CarbuFuelCoordinator:
     """Create a mock coordinator with sample data."""
-    coordinator = CarbuFuelCoordinator(
-        hass=hass,
-        api_client=MagicMock(),
-        town="Diegem",
-        postal_code="1831",
-        location_id="BE_bf_279",
-        fuel_type=FuelType.DIESEL_B7,
-    )
+    coordinator = CarbuFuelCoordinator(hass, make_entry(), MagicMock(spec=CarbuApiClient))
     coordinator.data = {s.station_id: s for s in sample_fuel_stations}
     return coordinator

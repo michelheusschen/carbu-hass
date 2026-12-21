@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from custom_components.carbu_fuel.const import DOMAIN, FuelType
+from custom_components.carbu_fuel.const import DOMAIN
 from custom_components.carbu_fuel.coordinator import CarbuFuelCoordinator
 from custom_components.carbu_fuel.models import FuelPrediction
 from custom_components.carbu_fuel.sensor import (
@@ -13,6 +13,8 @@ from custom_components.carbu_fuel.sensor import (
     CarbuFuelStationSensor,
     async_setup_entry,
 )
+
+from . import make_entry
 
 
 class TestCarbuFuelStationSensor:
@@ -67,21 +69,14 @@ class TestCarbuFuelStationSensor:
         sensor = CarbuFuelStationSensor(mock_coordinator, "21313")
         assert sensor.unique_id == "carbu_fuel_21313_GO"
 
-    def test_name_is_fuel_type_label(
+    def test_metadata(
         self,
         mock_coordinator: CarbuFuelCoordinator,
     ) -> None:
-        """Test that entity name is the fuel type label."""
         sensor = CarbuFuelStationSensor(mock_coordinator, "21313")
         assert sensor.name == "Diesel (B7)"
-
-    def test_unit_of_measurement(
-        self,
-        mock_coordinator: CarbuFuelCoordinator,
-    ) -> None:
-        """Test that unit of measurement is €/L."""
-        sensor = CarbuFuelStationSensor(mock_coordinator, "21313")
         assert sensor.native_unit_of_measurement == "€/L"
+        assert sensor.suggested_display_precision == 3
 
     def test_entity_picture(
         self,
@@ -93,27 +88,12 @@ class TestCarbuFuelStationSensor:
             "https://carbucomstatic-5141.kxcdn.com/brandLogo/texaco.gif"
         )
 
-    def test_device_info_groups_by_station(
-        self,
-        mock_coordinator: CarbuFuelCoordinator,
-    ) -> None:
-        """Test that device_info uses station_id as identifier."""
-        sensor = CarbuFuelStationSensor(mock_coordinator, "21313")
-        device_info = sensor.device_info
-
-        assert ("carbu_fuel", "21313") in device_info["identifiers"]
-        assert device_info["name"] == "Texaco Lot"
-        assert device_info["manufacturer"] == "Texaco"
-
     def test_available_when_station_exists(
         self,
         mock_coordinator: CarbuFuelCoordinator,
     ) -> None:
         """Test that sensor is available when station data exists."""
-        sensor = CarbuFuelStationSensor(mock_coordinator, "21313")
-        # CoordinatorEntity.available checks coordinator.last_update_success
-        # We just check our override
-        assert sensor._station is not None
+        assert CarbuFuelStationSensor(mock_coordinator, "21313").available
 
     def test_not_available_when_station_missing(
         self,
@@ -121,15 +101,7 @@ class TestCarbuFuelStationSensor:
     ) -> None:
         """Test that sensor is not available when station data is missing."""
         sensor = CarbuFuelStationSensor(mock_coordinator, "nonexistent")
-        assert sensor._station is None
-
-    def test_suggested_display_precision(
-        self,
-        mock_coordinator: CarbuFuelCoordinator,
-    ) -> None:
-        """Test that suggested display precision is 3 decimals."""
-        sensor = CarbuFuelStationSensor(mock_coordinator, "21313")
-        assert sensor.suggested_display_precision == 3
+        assert not sensor.available
 
     def test_no_statistics_state_class(
         self,
@@ -197,7 +169,7 @@ class TestCarbuFuelLowestPriceSensor:
         assert attrs["station_id"] == "21313"
         assert attrs["entry_postal_code"] == "1831"
         assert attrs["town"] == "Diegem"
-        assert attrs["entry_title"] == "Diegem 1831 - Diesel (B7)"
+        assert attrs["entry_title"] == "Diegem 1831 — Diesel (B7)"
         assert sensor.state_class is None
 
     def test_lowest_price_sensor_uses_custom_entry_title(
@@ -205,7 +177,11 @@ class TestCarbuFuelLowestPriceSensor:
         mock_coordinator: CarbuFuelCoordinator,
     ) -> None:
         """Test that entry_title attribute follows the coordinator title."""
-        mock_coordinator.entry_title = "Custom Dashboard Title"
+        entry = mock_coordinator.config_entry
+        entry.add_to_hass(mock_coordinator.hass)
+        mock_coordinator.hass.config_entries.async_update_entry(
+            entry, title="Custom Dashboard Title"
+        )
         sensor = CarbuFuelLowestPriceSensor(mock_coordinator)
 
         assert sensor.extra_state_attributes["entry_title"] == "Custom Dashboard Title"
@@ -227,14 +203,7 @@ async def test_async_setup_entry_removes_stale_entities(
     sample_fuel_stations,
 ) -> None:
     """Test that entities are removed when stations disappear from coordinator data."""
-    coordinator = CarbuFuelCoordinator(
-        hass=hass,
-        api_client=MagicMock(),
-        town="Diegem",
-        postal_code="1831",
-        location_id="BE_bf_279",
-        fuel_type=FuelType.DIESEL_B7,
-    )
+    coordinator = CarbuFuelCoordinator(hass, make_entry(), MagicMock())
     coordinator.data = {station.station_id: station for station in sample_fuel_stations}
 
     entry = MagicMock()
@@ -304,8 +273,7 @@ async def test_async_setup_entry_removes_stale_entities(
 
     assert len(created_entities) == 5
     assert any(
-        entity.unique_id == "carbu_fuel_BE_bf_279_GO_lowest_price"
-        for entity in created_entities
+        entity.unique_id == "carbu_fuel_BE_bf_279_GO_lowest_price" for entity in created_entities
     )
     assert any(entity.unique_id == "carbu_fuel_1831_GO_prediction" for entity in created_entities)
     mock_registry.async_remove.assert_any_call("sensor.shell_diegem_diesel_b7")

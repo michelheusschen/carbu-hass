@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from urllib.parse import quote
 
 import aiohttp
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from .const import (
     CARBU_LOCATION_URL,
@@ -203,16 +203,20 @@ class CarbuApiClient:
 
     def _parse_single_station(
         self,
-        content: BeautifulSoup,
+        content: Tag,
         fuel_type: FuelType,
         postal_code: str,
     ) -> FuelStation | None:
         """Parse a single station-content div into a FuelStation."""
-        station_elem = content.find("div", {"id": lambda x: x and x.startswith("item_")})
+        station_elem = content.select_one("div[id^=item_]")
         if station_elem is None:
             return None
 
-        price_str = station_elem.get("data-price", "")
+        def attr(key: str) -> str:
+            value = station_elem.get(f"data-{key}")
+            return value.strip() if isinstance(value, str) else ""
+
+        price_str = attr("price")
         if not price_str:
             return None
 
@@ -221,21 +225,21 @@ class CarbuApiClient:
         except (ValueError, TypeError):
             return None
 
-        station_id = station_elem.get("data-id", "")
-        name = station_elem.get("data-name", "")
-        fuel_name = station_elem.get("data-fuelname", "")
-        lat = _safe_float(station_elem.get("data-lat", "0"))
-        lng = _safe_float(station_elem.get("data-lng", "0"))
-        url = station_elem.get("data-link", "")
-        logo_file = station_elem.get("data-logo", "")
+        station_id = attr("id")
+        name = attr("name")
+        fuel_name = attr("fuelname")
+        lat = _safe_float(attr("lat"))
+        lng = _safe_float(attr("lng"))
+        url = attr("link")
+        logo_file = attr("logo")
         logo_url = f"{CARBU_LOGO_CDN}/{logo_file}" if logo_file else ""
-        distance = _safe_float(station_elem.get("data-distance", "0"))
+        distance = _safe_float(attr("distance"))
 
         # Extract brand from URL
         brand = _extract_brand_from_url(url)
 
         # Parse address
-        raw_address = station_elem.get("data-address", "")
+        raw_address = attr("address")
         address_parts = raw_address.split("<br/>")
         address = ", ".join(part.strip() for part in address_parts if part.strip())
 

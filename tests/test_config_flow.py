@@ -19,10 +19,6 @@ from custom_components.carbu_fuel.const import (
 )
 from custom_components.carbu_fuel.models import Location
 
-# The pytest-homeassistant-custom-component fixture `hass` provides a HA
-# instance but doesn't automatically discover custom_components.
-# We need to patch the loader so it can find our config flow.
-
 MOCK_LOCATION = Location(
     location_id="BE_bf_279",
     name="Diegem",
@@ -35,38 +31,23 @@ MOCK_LOCATION = Location(
 
 
 @pytest.fixture(autouse=True)
-def _register_integration(hass):
-    """Register the carbu_fuel integration with Home Assistant's loader."""
-    from homeassistant.loader import Integration
-
-    integration = Integration(
-        hass,
-        "custom_components.carbu_fuel",
-        None,
-        {
-            "name": "Carbu Fuel Prices",
-            "domain": DOMAIN,
-            "config_flow": True,
-            "documentation": "https://github.com/michelheusschen/carbu-hass",
-            "requirements": [],
-            "dependencies": [],
-            "codeowners": [],
-            "version": "1.0.0",
-            "iot_class": "cloud_polling",
-        },
-    )
-    hass.data.setdefault("integrations", {})[DOMAIN] = integration
+def _register_integration(enable_custom_integrations):
+    with patch("custom_components.carbu_fuel.config_flow.async_get_clientsession"):
+        yield
 
 
 @pytest.fixture(autouse=True)
 def _prevent_entry_setup() -> Generator[None]:
     """Keep config flow tests focused on the flow, not entry setup side effects."""
-    with patch(
-        "homeassistant.config_entries.ConfigEntries.async_setup",
-        new=AsyncMock(return_value=True),
-    ), patch(
-        "custom_components.carbu_fuel.async_setup_entry",
-        new=AsyncMock(return_value=True),
+    with (
+        patch(
+            "homeassistant.config_entries.ConfigEntries.async_setup",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "custom_components.carbu_fuel.async_setup_entry",
+            new=AsyncMock(return_value=True),
+        ),
     ):
         yield
 
