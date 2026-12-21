@@ -65,6 +65,7 @@ class CarbuFuelCoordinator(DataUpdateCoordinator[dict[str, FuelStation]]):
         """Fetch fuel station data from carbu.com."""
         try:
             stations = await self.api_client.get_fuel_stations(
+                country=self.country,
                 town=self.town,
                 postal_code=self.postal_code,
                 location_id=self.location_id,

@@ -220,9 +220,7 @@ async def test_station_lifecycle(hass, enable_custom_integrations, sample_statio
 
     with (
         patch("custom_components.carbu_fuel.async_get_clientsession"),
-        patch.object(
-            CarbuApiClient, "_rate_limited_get", return_value=sample_stations_html
-        ) as fetch,
+        patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html) as fetch,
         patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -285,9 +283,7 @@ async def test_migration_and_overlapping_entries(
     registry.async_update_entity(station.entity_id, name="My pump")
     with (
         patch("custom_components.carbu_fuel.async_get_clientsession"),
-        patch.object(
-            CarbuApiClient, "_rate_limited_get", return_value=sample_stations_html
-        ) as fetch,
+        patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html) as fetch,
         patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
     ):
         for entry in (first, second):
@@ -337,9 +333,7 @@ async def test_unpriced_station_survives_refresh_and_reload(
     registry = er.async_get(hass)
     with (
         patch("custom_components.carbu_fuel.async_get_clientsession"),
-        patch.object(
-            CarbuApiClient, "_rate_limited_get", return_value=sample_stations_html
-        ) as fetch,
+        patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html) as fetch,
         patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -400,7 +394,7 @@ async def test_remove_unsupported_prediction_on_upgrade(
     )
     with (
         patch("custom_components.carbu_fuel.async_get_clientsession"),
-        patch.object(CarbuApiClient, "_rate_limited_get", return_value=sample_stations_html),
+        patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html),
         patch.object(CarbuApiClient, "get_fuel_prediction") as forecast,
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)

@@ -25,6 +25,7 @@
       }
     },
     "error": {
+      "unexpected_response": "Carbu returned an unexpected page. Please try again later.",
       "cannot_connect": "Failed to connect to carbu.com. Please try again later.",
       "no_locations_found": "No locations found for this postal code and country.",
       "no_stations_for_fuel": "No stations with price data found for this fuel type in the selected location.",
