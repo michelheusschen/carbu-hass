@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  lint-and-test:
+  python-checks:
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -40,3 +40,12 @@ jobs:
 
       - name: Test
         run: uv run --frozen --no-sync pytest
+
+  # Keep the required status check stable across Python matrix changes.
+  lint-and-test:
+    needs: python-checks
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all Python checks to pass
+        run: test "${{ needs.python-checks.result }}" = success
