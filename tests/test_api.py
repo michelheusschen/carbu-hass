@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from primp import ConnectError
 
 from custom_components.carbu_fuel.api import (
     CarbuApiClient,
@@ -12,37 +14,7 @@ from custom_components.carbu_fuel.api import (
     CarbuApiParseError,
     CarbuNoStationsError,
 )
-from custom_components.carbu_fuel.const import FuelType
-
-
-class _MockResponse:
-    """Minimal async context manager for mocked aiohttp responses."""
-
-    def __init__(self, status: int, body: str) -> None:
-        self.status = status
-        self._body = body
-
-    async def __aenter__(self) -> _MockResponse:
-        return self
-
-    async def __aexit__(self, *_args: object) -> None:
-        return None
-
-    async def text(self) -> str:
-        return self._body
-
-
-class TestGetText:
-    """Tests for CarbuApiClient._get_text."""
-
-    async def test_successful_request_returns_text(self, mock_session) -> None:
-        """Test successful request path without patching internal aiohttp usage."""
-        mock_session.get.return_value = _MockResponse(200, "ok")
-        client = CarbuApiClient(mock_session)
-
-        text = await client._get_text("https://example.invalid")
-
-        assert text == "ok"
+from custom_components.carbu_fuel.const import CARBU_LOCATION_URL, FuelType
 
 
 class TestGetLocations:
@@ -52,19 +24,23 @@ class TestGetLocations:
         self, api_client: CarbuApiClient, sample_location_api_response: str
     ) -> None:
         """Test that locations matching postal code and country are returned."""
-        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
-            mock_get.return_value = sample_location_api_response
-
+        response = SimpleNamespace(status_code=200, text=sample_location_api_response)
+        with patch("custom_components.carbu_fuel.api.AsyncClient") as client:
+            client.return_value.get = AsyncMock(return_value=response)
             locations = await api_client.get_locations("1831", "BE")
 
-            assert len(locations) == 1
-            assert locations[0].location_id == "BE_bf_279"
-            assert locations[0].name == "Diegem"
-            assert locations[0].parent_name == "Machelen"
-            assert locations[0].country == "BE"
-            assert locations[0].postal_code == "1831"
-            assert locations[0].latitude == pytest.approx(50.892365)
-            assert locations[0].longitude == pytest.approx(4.446127)
+        client.assert_called_once_with(impersonate="chrome")
+        client.return_value.get.assert_awaited_once_with(
+            CARBU_LOCATION_URL, params={"location": "1831", "SHRT": "1"}, timeout=30
+        )
+        assert len(locations) == 1
+        assert locations[0].location_id == "BE_bf_279"
+        assert locations[0].name == "Diegem"
+        assert locations[0].parent_name == "Machelen"
+        assert locations[0].country == "BE"
+        assert locations[0].postal_code == "1831"
+        assert locations[0].latitude == pytest.approx(50.892365)
+        assert locations[0].longitude == pytest.approx(4.446127)
 
     async def test_filters_by_country(
         self, api_client: CarbuApiClient, sample_location_api_response: str
@@ -89,13 +65,16 @@ class TestGetLocations:
             locations = await api_client.get_locations("9999", "BE")
             assert locations == []
 
-    async def test_connection_error_propagates(self, api_client: CarbuApiClient) -> None:
-        """Test that connection errors from the HTTP request propagate."""
-        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
-            mock_get.side_effect = CarbuApiConnectionError("timeout")
+    @pytest.mark.parametrize("error", [TimeoutError(), ConnectError("disconnected")])
+    async def test_transport_error_becomes_connection_error(self, api_client, error) -> None:
+        with (
+            patch("custom_components.carbu_fuel.api.AsyncClient") as client,
+            pytest.raises(CarbuApiConnectionError) as exc,
+        ):
+            client.return_value.get = AsyncMock(side_effect=error)
+            await api_client.get_locations("1831", "BE")
 
-            with pytest.raises(CarbuApiConnectionError):
-                await api_client.get_locations("1831", "BE")
+        assert exc.value.__cause__ is error
 
     async def test_invalid_json_raises_parse_error(self, api_client: CarbuApiClient) -> None:
         """Test that invalid JSON raises CarbuApiParseError."""
@@ -151,18 +130,18 @@ class TestGetFuelStations:
 
             assert {s.station_id: s.price for s in stations} == {"12345": 1.649, "99999": None}
 
-    async def test_connection_error_propagates(self, api_client: CarbuApiClient) -> None:
-        """Test that connection errors are propagated."""
-        with patch.object(api_client, "_get_text", new_callable=AsyncMock) as mock_get:
-            mock_get.side_effect = CarbuApiConnectionError("timeout")
-
-            with pytest.raises(CarbuApiConnectionError):
-                await api_client.get_fuel_stations(
-                    town="Diegem",
-                    postal_code="1831",
-                    location_id="BE_bf_279",
-                    fuel_type=FuelType.DIESEL_B7,
-                )
+    async def test_blocked_station_page_is_connection_error(self, api_client) -> None:
+        with (
+            patch("custom_components.carbu_fuel.api.AsyncClient") as client,
+            pytest.raises(CarbuApiConnectionError, match="HTTP 403"),
+        ):
+            client.return_value.get = AsyncMock(return_value=SimpleNamespace(status_code=403))
+            await api_client.get_fuel_stations(
+                town="Diegem",
+                postal_code="1831",
+                location_id="BE_bf_279",
+                fuel_type=FuelType.DIESEL_B7,
+            )
 
     async def test_advertisement_grid(self, api_client, sample_stations_html):
         banner = """

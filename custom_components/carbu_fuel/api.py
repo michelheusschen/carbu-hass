@@ -9,15 +9,14 @@ import math
 import re
 from urllib.parse import quote
 
-import aiohttp
 from bs4 import BeautifulSoup, Tag
+from primp import AsyncClient, PrimpError
 
 from .const import (
     CARBU_LOCATION_URL,
     CARBU_LOGO_CDN,
     CARBU_PREDICTION_URL_TEMPLATE,
     CARBU_STATIONS_URL_TEMPLATE,
-    USER_AGENT,
     FuelType,
 )
 from .forecast import parse_prediction_html
@@ -43,33 +42,17 @@ class CarbuNoStationsError(CarbuApiError):
 
 
 class CarbuApiClient:
-    """Async client for carbu.com scraping.
-
-    This client is fully separated from Home Assistant code.
-    It uses aiohttp for HTTP requests and BeautifulSoup for HTML parsing.
-    """
-
-    def __init__(self, session: aiohttp.ClientSession) -> None:
-        """Initialize the API client."""
-        self._session = session
+    """Fetch data from carbu.com."""
 
     async def _get_text(self, url: str, *, params: dict[str, str] | None = None) -> str:
         """Fetch a page as text."""
-        headers = {
-            "User-Agent": USER_AGENT,
-        }
-
         try:
-            async with self._session.get(
-                url, params=params, headers=headers, timeout=aiohttp.ClientTimeout(total=30)
-            ) as response:
-                if response.status != 200:
-                    msg = f"HTTP {response.status} from {url}"
-                    raise CarbuApiConnectionError(msg)
-                return await response.text()
-        except (TimeoutError, aiohttp.ClientError) as err:
-            msg = f"Error connecting to {url}"
-            raise CarbuApiConnectionError(msg) from err
+            response = await AsyncClient(impersonate="chrome").get(url, params=params, timeout=30)
+            if response.status_code != 200:
+                raise CarbuApiConnectionError(f"HTTP {response.status_code} from {url}")
+            return response.text
+        except (TimeoutError, PrimpError) as err:
+            raise CarbuApiConnectionError(f"Error connecting to {url}") from err
 
     async def get_locations(self, postal_code: str, country: str) -> list[Location]:
         """Fetch locations matching a postal code from carbu.com.

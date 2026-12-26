@@ -35,10 +35,7 @@ MOCK_LOCATION = Location(
 )
 
 
-@pytest.fixture(autouse=True)
-def _register_integration(enable_custom_integrations):
-    with patch("custom_components.carbu_fuel.config_flow.async_get_clientsession"):
-        yield
+pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 
 @pytest.fixture(autouse=True)

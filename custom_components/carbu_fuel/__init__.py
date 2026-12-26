@@ -6,7 +6,6 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import CarbuApiClient
 from .const import (
@@ -24,7 +23,7 @@ PLATFORMS: list[Platform] = [Platform.SENSOR]
 
 async def async_setup_entry(hass: HomeAssistant, entry: CarbuFuelConfigEntry) -> bool:
     """Set up Carbu Fuel Prices from a config entry."""
-    client = CarbuApiClient(async_get_clientsession(hass))
+    client = CarbuApiClient()
     coordinator = CarbuFuelCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
