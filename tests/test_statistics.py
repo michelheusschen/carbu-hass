@@ -29,7 +29,6 @@ async def test_price_history_precision(
     start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(hours=2)
     end = start + timedelta(hours=1)
     with (
-        patch("custom_components.carbu_fuel.async_get_clientsession"),
         patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html) as fetch,
         patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
         freeze_time(start - timedelta(minutes=1), real_asyncio=True) as clock,
@@ -91,7 +90,6 @@ async def test_statistics_switch(hass, enable_custom_integrations, sample_statio
     entry = make_entry()
     entry.add_to_hass(hass)
     with (
-        patch("custom_components.carbu_fuel.async_get_clientsession"),
         patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html),
         patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
     ):

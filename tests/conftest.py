@@ -19,15 +19,9 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture
-def mock_session() -> MagicMock:
-    """Create a mock aiohttp ClientSession."""
-    return MagicMock()
-
-
-@pytest.fixture
-def api_client(mock_session: MagicMock) -> CarbuApiClient:
-    """Create a CarbuApiClient with a mock session."""
-    return CarbuApiClient(mock_session)
+def api_client() -> CarbuApiClient:
+    """Create the API client."""
+    return CarbuApiClient()
 
 
 @pytest.fixture

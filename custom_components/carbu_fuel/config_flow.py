@@ -11,7 +11,6 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import callback
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
     SelectOptionDict,
@@ -78,8 +77,7 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._data.update(user_input)
 
-            session = async_get_clientsession(self.hass)
-            client = CarbuApiClient(session)
+            client = CarbuApiClient()
 
             try:
                 self._locations = await client.get_locations(
@@ -168,8 +166,7 @@ class CarbuFuelConfigFlow(ConfigFlow, domain=DOMAIN):
             fuel_type = FuelType.from_code(selected_fuel_code)
 
             # Validate that this location+fuel combination currently returns stations.
-            session = async_get_clientsession(self.hass)
-            client = CarbuApiClient(session)
+            client = CarbuApiClient()
             try:
                 stations = await client.get_fuel_stations(
                     country=self._data[CONF_COUNTRY],

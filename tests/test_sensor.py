@@ -209,7 +209,6 @@ async def test_station_lifecycle(hass, enable_custom_integrations, sample_statio
         await hass.async_block_till_done()
 
     with (
-        patch("custom_components.carbu_fuel.async_get_clientsession"),
         patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html) as fetch,
         patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
     ):
@@ -272,7 +271,6 @@ async def test_migration_and_overlapping_entries(
     )
     registry.async_update_entity(station.entity_id, name="My pump")
     with (
-        patch("custom_components.carbu_fuel.async_get_clientsession"),
         patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html) as fetch,
         patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
     ):
@@ -322,7 +320,6 @@ async def test_unpriced_station_survives_refresh_and_reload(
     entry.add_to_hass(hass)
     registry = er.async_get(hass)
     with (
-        patch("custom_components.carbu_fuel.async_get_clientsession"),
         patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html) as fetch,
         patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
     ):
@@ -383,7 +380,6 @@ async def test_remove_unsupported_prediction_on_upgrade(
         disabled_by=er.RegistryEntryDisabler.USER,
     )
     with (
-        patch("custom_components.carbu_fuel.async_get_clientsession"),
         patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html),
         patch.object(CarbuApiClient, "get_fuel_prediction") as forecast,
     ):
@@ -402,7 +398,6 @@ async def test_change_search_area(hass, enable_custom_integrations, sample_stati
     entry = make_entry()
     entry.add_to_hass(hass)
     with (
-        patch("custom_components.carbu_fuel.async_get_clientsession"),
         patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html) as fetch,
         patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
     ):
@@ -449,7 +444,6 @@ async def test_failed_area_change_keeps_entities(
     entry = make_entry()
     entry.add_to_hass(hass)
     with (
-        patch("custom_components.carbu_fuel.async_get_clientsession"),
         patch.object(CarbuApiClient, "_get_text", return_value=sample_stations_html) as fetch,
         patch.object(CarbuApiClient, "get_fuel_prediction", return_value=None),
     ):

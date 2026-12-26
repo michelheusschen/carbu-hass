@@ -28,14 +28,7 @@ CARBU_PREDICTION_URL_TEMPLATE = (
     f"{CARBU_BASE_URL}/belgie/index.php/voorspellingen?p=M&C={{prediction_code}}"
 )
 
-# Logo CDN
 CARBU_LOGO_CDN = "https://carbucomstatic-5141.kxcdn.com/brandLogo"
-
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/160.0.0.0 Safari/537.36"
-)
 
 
 class FuelType(Enum):
